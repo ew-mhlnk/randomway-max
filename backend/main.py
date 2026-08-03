@@ -59,6 +59,8 @@ async def lifespan(app: FastAPI):
             from maxapi.types import BotCommand
             await bot.set_my_commands(
                 BotCommand(name="/start", description="Открыть RandomWay"),
+                BotCommand(name="/newchannel", description="Подключить канал или группу"),
+                BotCommand(name="/mychannels", description="Мои подключённые каналы"),
             )
         except Exception as e:
             logging.error("set_my_commands failed: %s", e)
