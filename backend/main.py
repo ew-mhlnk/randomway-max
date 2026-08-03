@@ -61,6 +61,7 @@ async def lifespan(app: FastAPI):
                 BotCommand(name="/start", description="Открыть RandomWay"),
                 BotCommand(name="/newchannel", description="Подключить канал или группу"),
                 BotCommand(name="/mychannels", description="Мои подключённые каналы"),
+                BotCommand(name="/checkrights", description="Проверить права бота в каналах"),
             )
         except Exception as e:
             logging.error("set_my_commands failed: %s", e)

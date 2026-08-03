@@ -125,6 +125,34 @@ async def cmd_newchannel(event: MessageCreated):
     )
 
 
+@router.message_created(Command("checkrights"))
+async def cmd_checkrights(event: MessageCreated):
+    """Перепроверить права бота по всем подключённым каналам (актуально сейчас)."""
+    user = await event.fetch_from_user()
+    uid = getattr(user, "user_id", None)
+    if not uid:
+        await event.message.answer("Не удалось определить ваш профиль. Попробуйте /start.")
+        return
+
+    channels = await list_channels(uid)
+    if not channels:
+        await event.message.answer("У вас пока нет подключённых каналов.\nДобавьте через /newchannel.")
+        return
+
+    lines = []
+    for c in channels:
+        is_admin, can_write = await _check_bot_rights(event.bot, c["chat_id"])
+        if is_admin and can_write:
+            mark = "✅ права в порядке"
+        elif is_admin:
+            mark = "⚠️ админ, но нет права на публикацию"
+        else:
+            mark = "❌ бот не админ"
+        lines.append(f"• {c['title']}: {mark}")
+
+    await event.message.answer("Проверка прав бота:\n\n" + "\n".join(lines))
+
+
 @router.message_created(Command("mychannels"))
 async def cmd_mychannels(event: MessageCreated):
     user = await event.fetch_from_user()
