@@ -1,10 +1,11 @@
 """backend/handlers/channels.py
 
 Срез №2: регистрация каналов/групп.
-  • bot_added   — бота добавили админом в канал → сохраняем канал, проверяем права
+  • bot_added   — бота добавили в канал → сохраняем канал, проверяем права,
+                  подтверждение шлём В ЛС тому, кто добавил (не в канал)
   • bot_removed — бота убрали → помечаем канал неактивным
   • /newchannel — инструкция, как подключить канал
-  • /mychannels — список подключённых каналов (удобно для проверки без pgAdmin)
+  • /mychannels — список подключённых каналов
 
 Важно (MAX-специфика): GET /chats больше не поддерживается, поэтому единственный
 способ узнать о канале — поймать bot_added. Пользователь сам добавляет бота
@@ -22,6 +23,16 @@ from services.channel_service import (
 router = Router()
 
 
+async def _notify(bot, user_id: int, text: str) -> None:
+    """Отправить сообщение пользователю в ЛС (по user_id)."""
+    if not user_id:
+        return
+    try:
+        await bot.send_message(user_id=user_id, text=text)
+    except Exception as e:
+        logging.warning("Не удалось отправить ЛС пользователю %s: %s", user_id, e)
+
+
 async def _check_bot_rights(bot, chat_id: int) -> tuple[bool, bool]:
     """Проверяет, что бот админ и может публиковать. → (is_admin, can_write)."""
     try:
@@ -29,6 +40,13 @@ async def _check_bot_rights(bot, chat_id: int) -> tuple[bool, bool]:
     except Exception as e:
         logging.warning("get_me_from_chat(%s) failed: %s", chat_id, e)
         return (False, False)
+
+    # Диагностика: смотрим, что реально вернул MAX про права бота
+    try:
+        logging.info("get_me_from_chat dump: %s", me.model_dump())
+    except Exception:
+        logging.info("get_me_from_chat repr: %r", me)
+
     is_admin = bool(getattr(me, "is_admin", False) or getattr(me, "is_owner", False))
     perms = getattr(me, "permissions", None) or []
     perm_values = {str(getattr(p, "value", p)).lower() for p in perms}
@@ -41,28 +59,20 @@ async def on_bot_added(event: BotAdded):
     chat = await event.fetch_chat()
     adder = await event.fetch_from_user()
 
-    # На первых добавлениях полезно видеть реальную структуру объекта в логах —
-    # если какое-то поле называется иначе, поправим точечно.
     try:
         logging.info("bot_added chat dump: %s", chat.model_dump() if chat else None)
     except Exception:
         pass
 
     if chat is None:
-        await event.bot.send_message(
-            chat_id=event.chat_id,
-            text="Не удалось получить данные чата. Попробуйте переподключить бота.",
-        )
+        await _notify(event.bot, getattr(adder, "user_id", 0),
+                      "Не удалось получить данные чата. Попробуйте переподключить бота.")
         return
 
     # Владелец в нашей системе — тот, кто добавил бота; запасной вариант — владелец чата
     owner_id = getattr(adder, "user_id", None) or getattr(chat, "owner_id", None)
     if not owner_id:
         logging.warning("bot_added: не удалось определить owner для chat_id=%s", chat.chat_id)
-        await event.bot.send_message(
-            chat_id=event.chat_id,
-            text="Канал добавлен, но не удалось определить владельца. Напишите боту /start и попробуйте снова.",
-        )
         return
 
     await upsert_user(
@@ -78,26 +88,22 @@ async def on_bot_added(event: BotAdded):
         chat_id=chat.chat_id,
         owner_id=owner_id,
         title=chat.title or "Без названия",
-        username=None,  # у чата MAX есть link, а не username; храним отдельно при желании
+        username=None,
         members_count=getattr(chat, "participants_count", None),
         photo_url=photo_url,
     )
 
     is_admin, can_write = await _check_bot_rights(event.bot, chat.chat_id)
     if is_admin and can_write:
-        await event.bot.send_message(
-            chat_id=chat.chat_id,
-            text=f"✅ Канал «{chat.title}» подключён к RandomWay! Можно создавать розыгрыши.",
-        )
+        text = f"✅ Канал «{chat.title}» подключён к RandomWay! Можно создавать розыгрыши."
     else:
-        await event.bot.send_message(
-            chat_id=chat.chat_id,
-            text=(
-                f"⚠️ Канал «{chat.title}» добавлен, но у бота недостаточно прав.\n"
-                "Выдайте боту права администратора с возможностью публиковать сообщения, "
-                "иначе он не сможет опубликовать пост розыгрыша."
-            ),
+        text = (
+            f"⚠️ Канал «{chat.title}» добавлен, но у бота недостаточно прав.\n"
+            "Выдайте боту права администратора с возможностью публиковать сообщения, "
+            "иначе он не сможет опубликовать пост розыгрыша."
         )
+    # Подтверждение — в ЛС тому, кто добавил бота (НЕ в канал)
+    await _notify(event.bot, owner_id, text)
 
 
 @router.bot_removed()
@@ -115,7 +121,7 @@ async def cmd_newchannel(event: MessageCreated):
         "1. Откройте нужный канал/группу в MAX\n"
         f"2. Добавьте {bot_name} в администраторы\n"
         "3. Выдайте право публиковать сообщения\n\n"
-        "Как только добавите — я пришлю подтверждение прямо в канал."
+        "Как только добавите — я пришлю подтверждение сюда, в личные сообщения."
     )
 
 
