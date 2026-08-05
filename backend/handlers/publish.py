@@ -13,6 +13,10 @@ from maxapi.types import MessageCreated, MessageCallback, Command
 from payloads import JoinPayload
 from services.publish_service import publish_giveaway
 from services.giveaway_service import list_giveaways, GiveawayError
+from services.participant_service import join_giveaway
+from services.max_raw import answer_callback, edit_message, build_keyboard_raw
+from database import AsyncSessionLocal
+from models import Giveaway
 
 router = Router()
 
@@ -61,12 +65,56 @@ async def cmd_publish(event: MessageCreated):
 
 @router.message_callback(JoinPayload.filter())
 async def on_join_click(event: MessageCallback, payload: JoinPayload):
-    """Заглушка среза №4: фиксируем нажатие, участие реализуем в срезе №5."""
-    logging.info("JOIN click: giveaway_id=%s from callback", payload.giveaway_id)
-    try:
-        logging.info("callback dump: %s", event.model_dump())
-    except Exception:
-        pass
-    await event.answer(
-        notification=f"Приём заявок скоро откроется! (розыгрыш #{payload.giveaway_id})"
+    """Срез №5: реальное участие по кнопке."""
+    cb = event.callback
+    clicker = getattr(cb, "user", None)
+    uid = getattr(clicker, "user_id", None)
+    callback_id = getattr(cb, "callback_id", None)
+    if not uid or not callback_id:
+        logging.warning("JOIN: не удалось извлечь user/callback_id")
+        return
+
+    result = await join_giveaway(
+        giveaway_id=payload.giveaway_id,
+        user_id=uid,
+        first_name=getattr(clicker, "first_name", "") or "",
+        username=getattr(clicker, "username", None),
     )
+    status, count = result["status"], result["count"]
+
+    if status == "not_active":
+        await answer_callback(callback_id, notification="Этот розыгрыш уже завершён или ещё не начался.")
+        return
+
+    if status == "need_subscribe":
+        titles = ", ".join(result["missing"])
+        await answer_callback(
+            callback_id,
+            notification=f"Для участия подпишитесь на: {titles} — и нажмите кнопку ещё раз.",
+        )
+        return
+
+    if status == "already":
+        await answer_callback(callback_id, notification="Вы уже участвуете в этом розыгрыше! 🎉")
+        return
+
+    # status == "joined": уведомление + обновляем счётчик на нажатом посте
+    await answer_callback(
+        callback_id,
+        notification=f"✅ Вы участвуете! Вы участник №{count}",
+    )
+
+    try:
+        mid = event.message.body.mid
+        text = event.message.body.text
+    except AttributeError:
+        mid, text = None, None
+
+    if mid and text is not None:
+        async with AsyncSessionLocal() as db:
+            gw = await db.get(Giveaway, payload.giveaway_id)
+        if gw:
+            kb = build_keyboard_raw(gw.id, gw.button_emoji, gw.button_text, count)
+            ok = await edit_message(mid, text, kb)
+            if not ok:
+                logging.warning("Не удалось обновить счётчик на посте %s", mid)
