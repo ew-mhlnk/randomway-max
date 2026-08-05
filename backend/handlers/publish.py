@@ -14,6 +14,7 @@ from payloads import JoinPayload
 from services.publish_service import publish_giveaway
 from services.giveaway_service import list_giveaways, GiveawayError
 from services.participant_service import join_giveaway
+from services.finalize_service import finalize_giveaway
 from services.max_raw import answer_callback, edit_message, build_keyboard_raw
 from database import AsyncSessionLocal
 from models import Giveaway
@@ -60,6 +61,48 @@ async def cmd_publish(event: MessageCreated):
     )
     if result["errors"]:
         text += "\n\n⚠️ Ошибки:\n" + "\n".join(result["errors"])
+    await event.message.answer(text)
+
+
+@router.message_created(Command("finish"))
+async def cmd_finish(event: MessageCreated):
+    user = await event.fetch_from_user()
+    uid = getattr(user, "user_id", None)
+    if not uid:
+        await event.message.answer("Не удалось определить ваш профиль. Попробуйте /start.")
+        return
+
+    giveaway_id = None
+    try:
+        parts = (event.message.body.text or "").split()
+        if len(parts) > 1 and parts[1].isdigit():
+            giveaway_id = int(parts[1])
+    except AttributeError:
+        pass
+
+    if giveaway_id is None:
+        active = [g for g in await list_giveaways(uid) if g["status"] == "active"]
+        if not active:
+            await event.message.answer("Нет активных розыгрышей для завершения.")
+            return
+        giveaway_id = active[0]["id"]
+
+    try:
+        r = await finalize_giveaway(event.bot, creator_id=uid, giveaway_id=giveaway_id)
+    except GiveawayError as e:
+        await event.message.answer(f"❌ {e}")
+        return
+
+    winners = "\n".join(r["winners"]) if r["winners"] else "—"
+    text = (
+        f"🏁 Розыгрыш «{r['title']}» завершён!\n\n"
+        f"👥 Участников: {r['total']}\n"
+        f"🚫 Исключено (отписались): {r['excluded']}\n"
+        f"🏆 Победители:\n{winners}\n\n"
+        f"Результаты опубликованы в каналах: {len(r['posted'])}"
+    )
+    if r["errors"]:
+        text += "\n\n⚠️ Ошибки:\n" + "\n".join(r["errors"])
     await event.message.answer(text)
 
 
