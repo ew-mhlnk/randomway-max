@@ -1,14 +1,18 @@
 """backend/handlers/__init__.py
 
 Единая точка подключения всех роутеров бота к Dispatcher.
-По мере роста добавляем сюда новые роутеры.
+ВАЖНО: posts_router — последним, потому что в нём есть catch-all хендлер
+текста (для режима создания поста), который не должен перехватывать команды
+других роутеров.
 """
 from .start import router as start_router
 from .channels import router as channels_router
+from .posts import router as posts_router
 
 
 def setup_handlers(dp) -> None:
     dp.include_routers(
         start_router,
         channels_router,
+        posts_router,   # последним — из-за catch-all
     )
