@@ -65,6 +65,7 @@ async def lifespan(app: FastAPI):
                 BotCommand(name="/newpost", description="Создать пост для розыгрыша"),
                 BotCommand(name="/myposts", description="Мои посты"),
                 BotCommand(name="/cancel", description="Отменить текущее действие"),
+                BotCommand(name="/publish", description="Опубликовать розыгрыш"),
             )
         except Exception as e:
             logging.error("set_my_commands failed: %s", e)
