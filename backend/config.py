@@ -33,6 +33,9 @@ class Settings(BaseSettings):
     # ── Капча (Turnstile) — срез участия ───────────────────────
     turnstile_secret_key: str = ""
 
+    # ── Dev-доступ к API (только для проверки curl'ом; в проде НЕ задавать) ──
+    dev_api_token: str = ""
+
     # ── Админка ────────────────────────────────────────────────
     admin_username: str = "admin"
     admin_password: str = ""
