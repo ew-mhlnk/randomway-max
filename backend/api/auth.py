@@ -20,9 +20,15 @@ import json
 import logging
 from urllib.parse import parse_qsl
 
-from fastapi import Header, HTTPException
+from fastapi import HTTPException
+from fastapi.security import APIKeyHeader
+from fastapi import Security
 
 from config import settings
+
+# Схема для Swagger UI: кнопка Authorize просит значение заголовка Authorization.
+# Вставлять целиком: "Dev <токен>:<user_id>" или "Max <launch_params>"
+auth_header_scheme = APIKeyHeader(name="Authorization", auto_error=False)
 
 
 def _validate_launch_params(launch_params: str) -> dict:
@@ -66,10 +72,11 @@ def _extract_user_id(params: dict) -> int:
     raise ValueError("no user id in launch_params")
 
 
-async def get_current_user_id(authorization: str = Header(default="")) -> int:
+async def get_current_user_id(authorization: str = Security(auth_header_scheme)) -> int:
     """FastAPI-зависимость: возвращает user_id авторизованного пользователя."""
     if not authorization:
         raise HTTPException(401, "Missing Authorization header")
+    authorization = authorization.strip()
 
     scheme, _, payload = authorization.partition(" ")
     scheme = scheme.lower()
