@@ -58,15 +58,15 @@ async def lifespan(app: FastAPI):
         try:
             from maxapi.types import BotCommand
             await bot.set_my_commands(
-                BotCommand(name="/start", description="Открыть RandomWay"),
-                BotCommand(name="/newchannel", description="Подключить канал или группу"),
-                BotCommand(name="/mychannels", description="Мои подключённые каналы"),
-                BotCommand(name="/checkrights", description="Проверить права бота в каналах"),
-                BotCommand(name="/newpost", description="Создать пост для розыгрыша"),
-                BotCommand(name="/myposts", description="Мои посты"),
-                BotCommand(name="/cancel", description="Отменить текущее действие"),
-                BotCommand(name="/publish", description="Опубликовать розыгрыш"),
-                BotCommand(name="/finish", description="Завершить розыгрыш и выбрать победителей"),
+                BotCommand(name="start", description="Открыть RandomWay"),
+                BotCommand(name="newchannel", description="Подключить канал или группу"),
+                BotCommand(name="mychannels", description="Мои подключённые каналы"),
+                BotCommand(name="checkrights", description="Проверить права бота в каналах"),
+                BotCommand(name="newpost", description="Создать пост для розыгрыша"),
+                BotCommand(name="myposts", description="Мои посты"),
+                BotCommand(name="cancel", description="Отменить текущее действие"),
+                BotCommand(name="publish", description="Опубликовать розыгрыш"),
+                BotCommand(name="finish", description="Завершить розыгрыш и выбрать победителей"),
             )
         except Exception as e:
             logging.error("set_my_commands failed: %s", e)
