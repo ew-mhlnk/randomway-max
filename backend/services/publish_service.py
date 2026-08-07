@@ -53,16 +53,17 @@ def _extract_mid(result) -> str | None:
     return None
 
 
-async def publish_giveaway(bot, creator_id: int, giveaway_id: int) -> dict:
-    """Публикует розыгрыш. Возвращает {'title', 'channels': [...], 'errors': [...]}"""
+async def publish_giveaway(bot, creator_id: int | None, giveaway_id: int) -> dict:
+    """Публикует розыгрыш. creator_id=None — системный вызов (celery).
+    Возвращает {'title', 'channels': [...], 'errors': [...]}"""
     async with AsyncSessionLocal() as db:
-        gw = await db.scalar(
-            select(Giveaway).where(
-                Giveaway.id == giveaway_id,
-                Giveaway.creator_id == creator_id,
-                Giveaway.is_deleted == False,  # noqa: E712
-            )
-        )
+        conditions = [
+            Giveaway.id == giveaway_id,
+            Giveaway.is_deleted == False,  # noqa: E712
+        ]
+        if creator_id is not None:
+            conditions.append(Giveaway.creator_id == creator_id)
+        gw = await db.scalar(select(Giveaway).where(*conditions))
         if gw is None:
             raise GiveawayError("Розыгрыш не найден")
         if gw.status not in ("draft", "scheduled"):

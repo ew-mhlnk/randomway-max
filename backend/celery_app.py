@@ -1,4 +1,4 @@
-"""backend/celery_app.py"""
+"""backend/celery_app.py — MAX version"""
 import os
 from celery import Celery
 from celery.schedules import crontab
@@ -9,10 +9,10 @@ load_dotenv()
 redis_url = os.getenv("REDIS_URL", "redis://localhost:6379/0")
 
 celery = Celery(
-    "randomway_tasks",
+    "randomway_max_tasks",
     broker=redis_url,
     backend=redis_url,
-    include=["tasks.giveaway_tasks", "tasks.scheduled_tasks"]
+    include=["tasks.scheduled_tasks"],
 )
 
 celery.conf.update(
@@ -21,22 +21,20 @@ celery.conf.update(
     result_serializer="json",
     timezone="UTC",
     enable_utc=True,
+    broker_connection_retry_on_startup=True,
 )
 
 celery.conf.beat_schedule = {
-    # Проверяем завершённые розыгрыши (время вышло)
+    # Завершаем розыгрыши, у которых вышло время
     "check-expired-giveaways-every-minute": {
         "task": "tasks.scheduled_tasks.check_expired_giveaways",
         "schedule": crontab(minute="*"),
     },
-    # Проверяем отложенные розыгрыши (время старта пришло)
+    # Публикуем отложенные розыгрыши, у которых наступил старт
     "check-pending-giveaways-every-minute": {
         "task": "tasks.scheduled_tasks.check_pending_giveaways",
         "schedule": crontab(minute="*"),
     },
-    # 🔥 НОВОЕ: Обновляем счетчики на кнопках раз в минуту
-    "update-button-counts-every-minute": {
-        "task": "tasks.scheduled_tasks.update_all_buttons",
-        "schedule": crontab(minute="*"),
-    },
+    # Обновление счётчика на кнопке периодической задачей НЕ нужно:
+    # в MAX-версии счётчик обновляется при каждом клике (PUT /messages).
 }

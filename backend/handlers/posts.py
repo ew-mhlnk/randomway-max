@@ -81,11 +81,39 @@ async def cmd_testgiveaway(event: MessageCreated):
         await event.message.answer("Сначала подключите канал через /newchannel.")
         return
 
+    # Аргументы: /testgiveaway [минут_до_конца] [sponsor]
+    #   /testgiveaway            → 24 часа, без спонсора
+    #   /testgiveaway 5          → завершение через 5 минут (тест авто-финализации)
+    #   /testgiveaway 5 sponsor  → + второй канал как спонсорский (тест подписки)
+    minutes = 24 * 60
+    with_sponsor = False
+    try:
+        parts = (event.message.body.text or "").lower().split()
+        for p in parts[1:]:
+            if p.isdigit():
+                minutes = max(1, int(p))
+            elif p == "sponsor":
+                with_sponsor = True
+    except AttributeError:
+        pass
+
+    sponsor_channels = []
+    sponsor_title = None
+    if with_sponsor:
+        if len(channels) < 2:
+            await event.message.answer(
+                "Для теста спонсора нужно минимум 2 канала. Подключите второй через /newchannel."
+            )
+            return
+        sponsor_channels = [channels[1]["chat_id"]]
+        sponsor_title = channels[1]["title"]
+
     data = GiveawayPublishSchema(
         title=f"Тестовый розыгрыш {datetime.now(timezone.utc):%d.%m %H:%M}",
         template_id=templates[0]["id"],
         publish_channels=[channels[0]["chat_id"]],
-        end_date=datetime.now(timezone.utc) + timedelta(days=1),
+        sponsor_channels=sponsor_channels,
+        end_date=datetime.now(timezone.utc) + timedelta(minutes=minutes),
         winners_count=1,
     )
     try:
@@ -94,15 +122,19 @@ async def cmd_testgiveaway(event: MessageCreated):
         await event.message.answer(f"❌ {e}")
         return
 
-    await event.message.answer(
+    end_h = f"через {minutes} мин" if minutes < 60 else f"через {minutes // 60} ч"
+    text = (
         f"✅ Черновик розыгрыша создан!\n\n"
         f"ID: {gw['id']}\n"
         f"Название: {gw['title']}\n"
         f"Статус: {gw['status']}\n"
         f"Пост: #{templates[0]['id']}\n"
         f"Канал: {channels[0]['title']}\n"
-        f"Завершение: через 24 часа"
+        f"Завершение: {end_h}"
     )
+    if sponsor_title:
+        text += f"\nСпонсор: {sponsor_title} (участие только с подпиской)"
+    await event.message.answer(text)
 
 
 @router.message_created()
