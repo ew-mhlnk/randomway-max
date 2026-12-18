@@ -12,7 +12,7 @@ from fastapi.responses import JSONResponse
 
 from api import api_router
 from services.max_api import MaxBot
-from handlers.dispatcher import handle_update, update_key, UPDATE_TYPES, BOT_COMMANDS
+from handlers.dispatcher import handle_update, update_key, UPDATE_TYPES
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 load_dotenv()
@@ -39,15 +39,11 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         logging.error(f"MAX get_me failed: {e}")
     try:
-        await bot.set_commands(BOT_COMMANDS)
-    except Exception as e:
-        logging.warning(f"set_commands failed: {e}")
-    try:
         url = f"{WEBHOOK_URL}{WEBHOOK_PATH}"
-        # Убираем старые подписки на другие адреса, чтобы события не уходили «в никуда»
+        # Чужие подписки не трогаем (токен мог оказаться от другого бота) — только предупреждаем
         for sub in await bot.get_subscriptions():
             if sub.get("url") and sub["url"] != url:
-                await bot.unsubscribe(sub["url"])
+                logging.warning(f"У бота есть ещё вебхук: {sub['url']} — события могут уходить туда")
         await bot.subscribe(url, UPDATE_TYPES, WEBHOOK_SECRET)
         logging.info(f"✅ Вебхук MAX: {url}")
     except Exception as e:
