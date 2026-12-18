@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import func, select, update
 from database import get_db
 from models import User, Giveaway, Channel, Participant
+from services.draw import validate_assignments
 
 router = APIRouter(prefix="/admin", tags=["Admin"])
 
@@ -18,8 +19,14 @@ ADMIN_TOKEN = os.getenv("ADMIN_SECRET_TOKEN")
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/v1/admin/login")
 
 
+class WinnerAssignment(BaseModel):
+    user_id: int
+    place: int
+
+
 class SetWinnersRequest(BaseModel):
-    winner_ids: List[int]
+    # Места, назначенные вручную. Незаполненные места при подведении итогов выберет жребий.
+    assignments: List[WinnerAssignment] = []
 
 
 @router.post("/login")
@@ -104,6 +111,7 @@ async def get_giveaway_details(
         select(Participant, User)
         .join(User, Participant.user_id == User.telegram_id)
         .where(Participant.giveaway_id == giveaway_id)
+        .order_by(Participant.winner_place.asc().nulls_last(), Participant.id.asc())
     )
     res          = await db.execute(stmt)
     participants = res.all()
@@ -119,6 +127,7 @@ async def get_giveaway_details(
             "story_clicks": 0,
             "is_active":   p.is_active,
             "is_winner":   p.is_winner,
+            "winner_place": p.winner_place,
         })
 
     return {
@@ -147,24 +156,36 @@ async def manual_set_winners(
     if not giveaway:
         raise HTTPException(status_code=404, detail="Розыгрыш не найден")
 
-    # Сбрасываем старых победителей
+    if giveaway.status in ("finalizing", "cancelled"):
+        raise HTTPException(status_code=409, detail="Сейчас места менять нельзя: розыгрыш "
+                            + ("подводит итоги" if giveaway.status == "finalizing" else "отменён"))
+
+    pairs = [(a.user_id, a.place) for a in payload.assignments]
+    member_ids = (await db.scalars(
+        select(Participant.user_id).where(Participant.giveaway_id == giveaway_id))).all()
+    try:
+        # Розыгрыш уже завершён — жребия больше не будет, поэтому заполнить нужно все места
+        validate_assignments(pairs, giveaway.winners_count, member_ids,
+                             require_all=giveaway.status == "completed")
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+
+    # Сначала освобождаем все места (иначе упрёмся в уникальность места), потом раздаём заново
     await db.execute(
         update(Participant)
         .where(Participant.giveaway_id == giveaway_id)
-        .values(is_winner=False)
+        .values(is_winner=False, winner_place=None)
     )
-
-    # Назначаем новых
-    if payload.winner_ids:
+    for uid, place in pairs:
         await db.execute(
             update(Participant)
-            .where(
-                Participant.giveaway_id == giveaway_id,
-                Participant.user_id.in_(payload.winner_ids)
-            )
-            .values(is_winner=True)
+            .where(Participant.giveaway_id == giveaway_id, Participant.user_id == uid)
+            .values(is_winner=True, winner_place=place)
         )
-
     await db.commit()
 
-    return {"status": "success", "message": "Победители обновлены."}
+    left = giveaway.winners_count - len(pairs)
+    msg = "Места сохранены."
+    if left > 0:
+        msg += f" Ещё {left} выберет жребий при подведении итогов."
+    return {"status": "success", "message": msg}

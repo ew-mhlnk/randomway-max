@@ -226,7 +226,7 @@ async def export_giveaway_csv(
             participant.joined_at.strftime("%Y-%m-%d %H:%M") if participant.joined_at else "—",
             participant.invite_count,
             "Да" if not participant.is_active else "Нет",
-            "ДА 🏆" if participant.is_winner else "Нет",
+            (f"ДА 🏆 ({participant.winner_place} место)" if participant.winner_place else "ДА 🏆") if participant.is_winner else "Нет",
         ])
 
     csv_bytes = output.getvalue().encode('utf-8-sig')

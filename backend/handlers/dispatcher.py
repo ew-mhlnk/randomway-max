@@ -51,7 +51,7 @@ async def send_results(bot: MaxBot, user_id: int, giveaway_id: int) -> None:
         rows = (await db.execute(
             select(Participant, User).join(User, Participant.user_id == User.telegram_id)
             .where(Participant.giveaway_id == giveaway_id, Participant.is_winner == True)
-            .order_by(Participant.id))).all()
+            .order_by(Participant.winner_place.asc().nulls_last(), Participant.id.asc()))).all()
 
     lines = [f"{i}. {user_display(u, with_id=is_creator)}" for i, (_, u) in enumerate(rows, 1)]
     await reply(bot, user_id,

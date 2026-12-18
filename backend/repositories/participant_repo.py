@@ -52,6 +52,7 @@ class ParticipantRepository(BaseRepository[Participant]):
             select(self.model, User)
             .join(User, self.model.user_id == User.telegram_id)
             .where(self.model.giveaway_id == giveaway_id, self.model.is_winner == True)
+            .order_by(self.model.winner_place.asc().nulls_last(), self.model.id.asc())
         )
         return result.all() # Вернет список кортежей (Participant, User)
 
