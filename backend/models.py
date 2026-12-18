@@ -117,7 +117,11 @@ class GiveawayPost(Base):
 class Participant(Base):
     __tablename__ = "participants"
     # Один человек — одна запись на розыгрыш (защита от двойного участия)
-    __table_args__ = (UniqueConstraint("giveaway_id", "user_id", name="uq_participant_giveaway_user"),)
+    __table_args__ = (
+        UniqueConstraint("giveaway_id", "user_id", name="uq_participant_giveaway_user"),
+        # Одно место в розыгрыше — один человек (у не-победителей место пустое, NULL не конфликтуют)
+        UniqueConstraint("giveaway_id", "winner_place", name="uq_participant_giveaway_place"),
+    )
     id:            Mapped[int]        = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     giveaway_id:   Mapped[int]        = mapped_column(Integer, ForeignKey("giveaways.id"), index=True)
     user_id:       Mapped[int]        = mapped_column(BigInteger, ForeignKey("users.telegram_id"), index=True)
@@ -127,6 +131,7 @@ class Participant(Base):
     has_boosted:   Mapped[bool]       = mapped_column(Boolean, default=False)
     boost_count:   Mapped[int]        = mapped_column(Integer, default=0)
     is_winner:     Mapped[bool]       = mapped_column(Boolean, default=False)
+    winner_place:  Mapped[int | None] = mapped_column(Integer, nullable=True)  # 1, 2, 3… у победителей
     is_active:     Mapped[bool]       = mapped_column(Boolean, default=True)
     joined_at:     Mapped[datetime]   = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))

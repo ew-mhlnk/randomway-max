@@ -17,7 +17,7 @@ from repositories.participant_repo import participant_repo
 from repositories.channel_repo import channel_repo
 from services.max_api import MaxBot, MaxApiError, keyboard, callback_button, link_button, app_button
 from services.post_sender import send_template, template_attachments
-from services.draw import participant_weight, weighted_order, pick_winners
+from services.draw import participant_weight, weighted_order, pick_winners, assign_places
 from services.max_utils import fmt_time, esc, bot_link, is_chat_admin, check_member, user_display
 from celery_app import celery
 
@@ -366,18 +366,20 @@ class GiveawayService:
 
                 p_map: dict[int, Participant] = {}
                 weights: dict[int, int] = {}
-                pre_winners: list[int] = []
+                # Назначенные вручную победители: {user_id: место}. Их не проверяем и не
+                # кладём в жребий — выбор админа рандом не перезапишет.
+                manual: dict[int, int | None] = {}
                 for p in participants:
                     p_map[p.user_id] = p
-                    if p.is_winner:
-                        pre_winners.append(p.user_id)
+                    if p.is_winner or p.winner_place is not None:
+                        manual[p.user_id] = p.winner_place
                     elif p.is_active:
                         weights[p.user_id] = participant_weight(
                             p.invite_count, getattr(p, "boost_count", 0),
                             use_boosts=giveaway.use_boosts, use_invites=giveaway.use_invites,
                             max_invites=giveaway.max_invites)
 
-                need = giveaway.winners_count - len(pre_winners)
+                need = max(0, giveaway.winners_count - len(manual))
 
                 # Случайный порядок с учётом весов (бусты и приглашения дают больше шансов),
                 # затем идём по нему и берём первых, кто реально подписан на спонсоров.
@@ -388,9 +390,14 @@ class GiveawayService:
                 for uid in rejected:
                     p_map[uid].is_active = False
 
-                winners = set(pre_winners) | set(drawn)
+                # Свободные места (не занятые вручную) получают победители жребия по порядку
+                places = assign_places(giveaway.winners_count, manual, drawn)
+                for p in participants:          # сначала освобождаем все места (уникальность)
+                    p.is_winner, p.winner_place = False, None
+                await db.flush()
                 for p in participants:
-                    p.is_winner = p.user_id in winners
+                    if p.user_id in places:
+                        p.is_winner, p.winner_place = True, places[p.user_id]
 
                 giveaway.status = "completed"
                 await db.commit()
@@ -624,8 +631,11 @@ class GiveawayService:
 
         for uid in rejected:
             avail[uid].is_active = False
-        for uid in new_winners:
+        # Новым победителям — места после уже занятых, чтобы список итогов не сбился
+        next_place = max((p.winner_place or 0) for p in parts if p.is_winner) if any(p.is_winner for p in parts) else 0
+        for i, uid in enumerate(new_winners, 1):
             avail[uid].is_winner = True
+            avail[uid].winner_place = next_place + i
         g.winners_count += len(new_winners)
         await db.commit()
 
