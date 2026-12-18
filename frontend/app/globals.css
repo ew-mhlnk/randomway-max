@@ -1,0 +1,83 @@
+/* frontend/app/globals.css */
+
+@import "tailwindcss";
+
+/* ── Предотвращаем iOS zoom при фокусе на input ────────────────────────
+   iOS Safari зумит страницу когда font-size < 16px на input/textarea/select.
+   Устанавливаем 16px глобально — визуально меняем только размер шрифта
+   в input-е, не всей страницы. ────────────────────────────────────────── */
+input, textarea, select {
+  font-size: 16px !important;
+}
+
+/* ── Animated rotating border ──────────────────────────────────────────── */
+@property --btn-angle {
+  syntax: '<angle>';
+  initial-value: 0deg;
+  inherits: false;
+}
+
+@keyframes spin-border {
+  from { --btn-angle: 0deg; }
+  to   { --btn-angle: 360deg; }
+}
+
+.animated-border-btn {
+  background:
+    linear-gradient(90deg, #0095FF 0%, #FF09D2 100%) padding-box,
+    conic-gradient(
+      from var(--btn-angle),
+      transparent 0%,
+      rgba(255,255,255,0.95) 6%,
+      rgba(255,255,255,0.3)  10%,
+      transparent 16%
+    ) border-box;
+  border: 2px solid transparent;
+  animation: spin-border 2.4s linear infinite;
+}
+
+/* ── Единая тёмная тема ─────────────────────────────────────────────────── */
+:root,
+:root.dark {
+  --bg-primary:       #0B0B0B;
+  --bg-card:          #2E2F33;
+  --bg-card-hover:    #383A3F;
+  --bg-overlay:       rgba(255,255,255,0.07);
+  --text-primary:     #ffffff;
+  --text-secondary:   #7D7D7D;
+  --border-glass:     rgba(255,255,255,0.08);
+  --border-glass-mid: rgba(255,255,255,0.14);
+  --accent-blue:      #0095FF;
+  --accent-pink:      #FF09D2;
+  --accent-gradient:  linear-gradient(90deg, #0095FF 0%, #FF09D2 100%);
+}
+
+html, body {
+  background-color: var(--bg-primary) !important;
+  color: var(--text-primary);
+  font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', Roboto, sans-serif;
+  -webkit-tap-highlight-color: transparent;
+  overscroll-behavior: none;
+}
+
+/* ── Утилиты ────────────────────────────────────────────────────────────── */
+.gradient-btn {
+  background: var(--accent-gradient);
+  color: #ffffff;
+  transition: transform 0.15s ease, opacity 0.15s ease;
+}
+.gradient-btn:active { transform: scale(0.97); opacity: 0.85; }
+
+.glass-card {
+  background: var(--bg-card);
+  border: 1px solid var(--border-glass);
+  transition: transform 0.12s ease, background 0.12s ease;
+}
+.glass-card:active { background: var(--bg-card-hover); transform: scale(0.985); }
+
+.glass-circle {
+  background: rgba(255,255,255,0.10);
+  border: 1px solid rgba(255,255,255,0.15);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+}

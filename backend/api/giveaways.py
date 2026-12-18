@@ -1,76 +1,273 @@
-"""backend/api/giveaways.py
+"""backend/api/giveaways.py — updated public endpoint"""
+import csv
+import io
+import logging
+from datetime import datetime, timedelta
+from pydantic import BaseModel
+from fastapi import APIRouter, Depends, Request, BackgroundTasks, HTTPException
+from sqlalchemy import func
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.future import select
 
-REST-эндпоинты среза №3: шаблоны постов и розыгрыши (создание/чтение).
-Авторизация: Authorization: Max <launch_params>  или  Dev <token>:<user_id>.
-"""
-from fastapi import APIRouter, Depends, HTTPException
+from api.dependencies import get_user_id
+from database import get_db
+from schemas import GiveawayPublishSchema, DrawAdditionalRequest
+from services.giveaway_service import giveaway_service
+from repositories.giveaway_repo import giveaway_repo
+from repositories.participant_repo import participant_repo
+from models import User, ChannelEvent, Participant, Channel  # <-- ДОБАВЛЕН Channel
+from services.max_utils import esc
 
-from api.auth import get_current_user_id
-from schemas import (
-    TemplateCreateSchema, TemplateOut,
-    GiveawayPublishSchema, GiveawayOut,
-)
-from services import template_service
-from services.giveaway_service import (
-    create_giveaway, get_giveaway, list_giveaways, GiveawayError,
-)
-from services.channel_service import list_channels
-
-router = APIRouter(tags=["giveaways"])
-
-
-# ── Каналы (для мини-аппы: выбор каналов в мастере) ─────────────
-
-@router.get("/channels")
-async def api_list_channels(user_id: int = Depends(get_current_user_id)):
-    return await list_channels(user_id)
+router = APIRouter(tags=["Giveaways"])
 
 
-# ── Шаблоны постов ──────────────────────────────────────────────
+# 1. ПУБЛИЧНЫЙ ЭНДПОИНТ — возвращает mascot_id и end_date для таймера
+@router.get("/giveaways/{giveaway_id}/public")
+async def get_public_giveaway_info(giveaway_id: int, db: AsyncSession = Depends(get_db)):
+    g = await giveaway_repo.get_by_id(db, giveaway_id)
+    if not g or g.is_deleted:
+        raise HTTPException(status_code=404, detail="Розыгрыш не найден")
+    return {
+        "id":          g.id,
+        "title":       g.title,
+        "status":      g.status,
+        "start_date":  g.start_date.isoformat() if g.start_date and not g.start_immediately else None,
+        "use_captcha": g.use_captcha,
+        "use_boosts":  g.use_boosts,
+        "use_invites": g.use_invites,
+        "mascot_id":   g.mascot_id,
+        "end_date":    g.end_date.isoformat() if g.end_date else None,
+    }
 
-@router.post("/templates", response_model=TemplateOut)
-async def api_create_template(
-    body: TemplateCreateSchema,
-    user_id: int = Depends(get_current_user_id),
+
+# 2. ПУБЛИКАЦИЯ
+@router.post("/giveaways/publish")
+async def publish_giveaway(
+    data: GiveawayPublishSchema, request: Request, bg_tasks: BackgroundTasks,
+    user_id: int = Depends(get_user_id), db: AsyncSession = Depends(get_db)
 ):
-    return await template_service.create_template(
-        owner_id=user_id,
-        text=body.text,
-        button_text=body.button_text,
-        media_token=body.media_token,
-        media_type=body.media_type,
+    bot = request.app.state.bot
+    giveaway_id = await giveaway_service.publish_giveaway(
+        db=db, bot=bot, user_id=user_id, data=data.model_dump(), bg_tasks=bg_tasks)
+    return {"status": "success", "giveaway_id": giveaway_id}
+
+
+# 3. СПИСОК
+@router.get("/giveaways")
+async def list_giveaways(user_id: int = Depends(get_user_id), db: AsyncSession = Depends(get_db)):
+    giveaways = await giveaway_service.get_creator_giveaways(db, user_id)
+    return {"giveaways": giveaways}
+
+
+# 4. СТАТУС
+@router.get("/giveaways/{giveaway_id}/status")
+async def get_giveaway_status(
+    giveaway_id: int, user_id: int = Depends(get_user_id), db: AsyncSession = Depends(get_db)
+):
+    return await giveaway_service.get_giveaway_status(db, giveaway_id, user_id)
+
+
+class EndDateRequest(BaseModel):
+    end_date: datetime
+
+
+# 4.1 ПЕРЕНОС ИТОГОВ (только создатель)
+@router.patch("/giveaways/{giveaway_id}/end-date")
+async def change_end_date_endpoint(
+    giveaway_id: int, payload: EndDateRequest,
+    user_id: int = Depends(get_user_id), db: AsyncSession = Depends(get_db)
+):
+    return await giveaway_service.change_end_date(db, giveaway_id, user_id, payload.end_date)
+
+
+# 4.2 ПОДТВЕРЖДЕНИЕ ПУБЛИКАЦИИ прямо из мини-аппа (то же, что «Принять» в боте)
+@router.post("/giveaways/{giveaway_id}/confirm")
+async def confirm_giveaway_endpoint(giveaway_id: int, user_id: int = Depends(get_user_id)):
+    try:
+        title = await giveaway_service.confirm_giveaway(giveaway_id, user_id)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return {"status": "success", "title": title}
+
+
+# 5. АНАЛИТИКА
+@router.get("/giveaways/{giveaway_id}/analytics")
+async def get_giveaway_analytics(
+    giveaway_id: int, user_id: int = Depends(get_user_id), db: AsyncSession = Depends(get_db)
+):
+    g = await giveaway_repo.get_by_id(db, giveaway_id)
+    if not g or g.creator_id != user_id:
+        raise HTTPException(status_code=404, detail="Не найдено")
+
+    stats = await participant_repo.get_analytics_stats(db, giveaway_id)
+    
+    # Считаем виральность (сколько людей пришло по реферальным ссылкам)
+    viral_joins = await db.scalar(
+        select(func.count(Participant.id))
+        .where(Participant.giveaway_id == giveaway_id, Participant.referred_by.isnot(None))
     )
 
+    # Собираем данные по дням (для графиков)
+    daily_data = {}
 
-@router.get("/templates", response_model=list[TemplateOut])
-async def api_list_templates(user_id: int = Depends(get_current_user_id)):
-    return await template_service.list_templates(user_id)
+    # 1. Участники по дням
+    parts_daily = await db.execute(
+        select(func.date(Participant.joined_at).label("day"), func.count().label("count"))
+        .where(Participant.giveaway_id == giveaway_id)
+        .group_by("day")
+    )
+    for row in parts_daily.fetchall():
+        day_str = row.day.isoformat()
+        if day_str not in daily_data:
+            daily_data[day_str] = {"date": day_str, "participants": 0, "joins": 0, "leaves": 0}
+        daily_data[day_str]["participants"] += row.count
+
+    # 2. Подписки/отписки по спонсорским каналам
+    # Фактическое начало розыгрыша. Если start_date не задан (старт "сразу"),
+    # берём момент вступления первого участника — события канала раньше этого
+    # к текущему розыгрышу не относятся.
+    from datetime import datetime, timezone
+    effective_start = g.start_date
+    if effective_start is None:
+        effective_start = await db.scalar(
+            select(func.min(Participant.joined_at))
+            .where(Participant.giveaway_id == giveaway_id)
+        )
+
+    if g.sponsor_channel_ids and effective_start is not None:
+        sponsor_channels = await db.execute(
+            select(Channel).where(Channel.id.in_(g.sponsor_channel_ids))
+        )
+        sponsor_tg_ids = [ch.telegram_id for ch in sponsor_channels.scalars().all()]
+
+        where_clauses = [
+            ChannelEvent.channel_id.in_(sponsor_tg_ids),
+            ChannelEvent.created_at >= effective_start,   # нижняя граница теперь ВСЕГДА есть
+        ]
+
+        if g.status in ["completed", "cancelled"]:
+            end_limit = g.end_date if g.end_date else datetime.now(timezone.utc)
+            where_clauses.append(ChannelEvent.created_at <= end_limit)
+            
+        events_daily = await db.execute(
+            select(
+                func.date(ChannelEvent.created_at).label("day"),
+                ChannelEvent.action,
+                func.count().label("count")
+            )
+            .where(*where_clauses)
+            .group_by("day", ChannelEvent.action)
+        )
+        for row in events_daily.fetchall():
+            day_str = row.day.isoformat()
+            if day_str not in daily_data:
+                daily_data[day_str] = {"date": day_str, "participants": 0, "joins": 0, "leaves": 0}
+            if row.action == "join":
+                daily_data[day_str]["joins"] += row.count
+            elif row.action == "leave":
+                daily_data[day_str]["leaves"] += row.count
+
+    # Сортируем дни по порядку
+    chart_data = [daily_data[k] for k in sorted(daily_data.keys())]
+
+    return {
+        "total_participants": stats["total"],
+        "cheaters_caught": stats["cheaters"],
+        "total_boosts": stats["boosts"],
+        "viral_joins": viral_joins or 0,
+        "chart_data": chart_data
+    }
 
 
-# ── Розыгрыши ──────────────────────────────────────────────────
-
-@router.post("/giveaways", response_model=GiveawayOut)
-async def api_create_giveaway(
-    body: GiveawayPublishSchema,
-    user_id: int = Depends(get_current_user_id),
+# 6. ФИНАЛИЗАЦИЯ
+@router.post("/giveaways/{giveaway_id}/finalize")
+async def finalize_giveaway_endpoint(
+    giveaway_id: int, request: Request, bg_tasks: BackgroundTasks,
+    user_id: int = Depends(get_user_id), db: AsyncSession = Depends(get_db)
 ):
+    return await giveaway_service.finalize_giveaway(db, request.app.state.bot, giveaway_id, user_id, bg_tasks)
+
+
+# 7. ДОВЫБРАТЬ ПОБЕДИТЕЛЕЙ
+@router.post("/giveaways/{giveaway_id}/draw-additional")
+async def draw_additional_endpoint(
+    giveaway_id: int, payload: DrawAdditionalRequest, request: Request,
+    user_id: int = Depends(get_user_id), db: AsyncSession = Depends(get_db)
+):
+    return await giveaway_service.draw_additional_winners(
+        db, request.app.state.bot, giveaway_id, payload.count, user_id)
+
+
+# 8. ЭКСПОРТ CSV
+@router.get("/giveaways/{giveaway_id}/export")
+async def export_giveaway_csv(
+    giveaway_id: int, request: Request,
+    user_id: int = Depends(get_user_id), db: AsyncSession = Depends(get_db)
+):
+    g = await giveaway_repo.get_by_id(db, giveaway_id)
+    if not g or g.creator_id != user_id:
+        raise HTTPException(status_code=403, detail="Нет прав")
+
+    stmt = (
+        select(participant_repo.model, User)
+        .join(User, participant_repo.model.user_id == User.telegram_id)
+        .where(participant_repo.model.giveaway_id == giveaway_id)
+    )
+    rows = (await db.execute(stmt)).all()
+
+    output = io.StringIO()
+    writer = csv.writer(output, delimiter=';', quoting=csv.QUOTE_MINIMAL)
+    writer.writerow(["MAX ID","Имя","Ник","Дата","Друзья","Отписался","Победитель"])
+
+    for participant, user in rows:
+        writer.writerow([
+            user.telegram_id, user.first_name,
+            f"@{user.username}" if user.username else "—",
+            participant.joined_at.strftime("%Y-%m-%d %H:%M") if participant.joined_at else "—",
+            participant.invite_count,
+            "Да" if not participant.is_active else "Нет",
+            "ДА 🏆" if participant.is_winner else "Нет",
+        ])
+
+    csv_bytes = output.getvalue().encode('utf-8-sig')
+    bot = request.app.state.bot
     try:
-        return await create_giveaway(creator_id=user_id, data=body)
-    except GiveawayError as e:
-        raise HTTPException(400, str(e))
+        payload = await bot.upload(csv_bytes, f"giveaway_{giveaway_id}.csv", "file")
+        await bot.send_message(
+            user_id=user_id, text=f"📊 Участники розыгрыша <b>{esc(g.title)}</b>",
+            attachments=[{"type": "file", "payload": payload}])
+    except Exception as e:
+        logging.error(f"CSV send error: {e}")
+        raise HTTPException(status_code=400, detail="Бот не смог отправить файл. Откройте чат с ботом и нажмите «Начать».")
+
+    return {"status": "sent_to_pm"}
 
 
-@router.get("/giveaways", response_model=list[GiveawayOut])
-async def api_list_giveaways(user_id: int = Depends(get_current_user_id)):
-    return await list_giveaways(user_id)
-
-
-@router.get("/giveaways/{giveaway_id}", response_model=GiveawayOut)
-async def api_get_giveaway(
-    giveaway_id: int,
-    user_id: int = Depends(get_current_user_id),
+# 9. ОТМЕНА РОЗЫГРЫША
+@router.post("/giveaways/{giveaway_id}/cancel")
+async def cancel_giveaway_endpoint(
+    giveaway_id: int, request: Request,
+    user_id: int = Depends(get_user_id), db: AsyncSession = Depends(get_db)
 ):
-    gw = await get_giveaway(creator_id=user_id, giveaway_id=giveaway_id)
-    if gw is None:
-        raise HTTPException(404, "Розыгрыш не найден")
-    return gw
+    return await giveaway_service.cancel_giveaway(db, request.app.state.bot, giveaway_id, user_id)
+
+
+# 10. УДАЛЕНИЕ РОЗЫГРЫША
+@router.delete("/giveaways/{giveaway_id}")
+async def delete_giveaway_endpoint(
+    giveaway_id: int, request: Request,
+    user_id: int = Depends(get_user_id), db: AsyncSession = Depends(get_db)
+):
+    g = await giveaway_repo.get_by_id(db, giveaway_id)
+    if not g or g.creator_id != user_id:
+        raise HTTPException(status_code=403, detail="Нет прав или розыгрыш не найден")
+
+    if g.status in ["active", "pending", "finalizing"]:
+        raise HTTPException(
+            status_code=400,
+            detail="Сначала отмените розыгрыш или дождитесь завершения, потом удаляйте."
+        )
+
+    g.is_deleted = True
+    await db.commit()
+    return {"status": "success"}

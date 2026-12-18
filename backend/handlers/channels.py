@@ -1,173 +1,145 @@
-"""backend/handlers/channels.py
+"""backend/handlers/channels.py — подключение каналов и групп.
 
-Срез №2: регистрация каналов/групп.
-  • bot_added   — бота добавили в канал → сохраняем канал, проверяем права,
-                  подтверждение шлём В ЛС тому, кто добавил (не в канал)
-  • bot_removed — бота убрали → помечаем канал неактивным
-  • /newchannel — инструкция, как подключить канал
-  • /mychannels — список подключённых каналов
-
-Важно (MAX-специфика): GET /chats больше не поддерживается, поэтому единственный
-способ узнать о канале — поймать bot_added. Пользователь сам добавляет бота
-админом (пересылки сообщения из канала, как в TG, здесь нет).
+В MAX нет окна «выбрать канал», поэтому канал подключается так:
+  1) владелец добавляет бота администратором в канал → приходит событие bot_added,
+     бот записывает канал на того, кто его добавил, и пишет ему в личку;
+  2) если бот уже был в канале — можно переслать боту любой пост из этого канала.
 """
 import logging
 
-from maxapi import Router
-from maxapi.types import BotAdded, BotRemoved, MessageCreated, Command
+from sqlalchemy.future import select
 
-from services.channel_service import (
-    upsert_user, upsert_channel, deactivate_channel, list_channels,
-)
+from database import AsyncSessionLocal
+from models import Channel
+from services import fsm
+from services.max_api import MaxBot, MaxApiError
+from services.max_utils import esc, is_chat_admin, chat_public_link
+from handlers.common import back_keyboard, reply
 
-router = Router()
-
-
-async def _notify(bot, user_id: int, text: str) -> None:
-    """Отправить сообщение пользователю в ЛС (по user_id)."""
-    if not user_id:
-        return
-    try:
-        await bot.send_message(user_id=user_id, text=text)
-    except Exception as e:
-        logging.warning("Не удалось отправить ЛС пользователю %s: %s", user_id, e)
+WAITING_CHANNEL = "waiting_for_channel"
 
 
-async def _check_bot_rights(bot, chat_id: int) -> tuple[bool, bool]:
-    """Проверяет, что бот админ и может публиковать. → (is_admin, can_write)."""
-    try:
-        me = await bot.get_me_from_chat(chat_id)
-    except Exception as e:
-        logging.warning("get_me_from_chat(%s) failed: %s", chat_id, e)
-        return (False, False)
-
-    # Диагностика: смотрим, что реально вернул MAX про права бота
-    try:
-        logging.info("get_me_from_chat dump: %s", me.model_dump())
-    except Exception:
-        logging.info("get_me_from_chat repr: %r", me)
-
-    is_admin = bool(getattr(me, "is_admin", False) or getattr(me, "is_owner", False))
-    perms = getattr(me, "permissions", None) or []
-    perm_values = {str(getattr(p, "value", p)).lower() for p in perms}
-    can_write = is_admin or ("write" in perm_values)
-    return (is_admin, can_write)
+class ChannelOwnedByAnother(Exception):
+    """Канал уже добавлен другим действующим администратором."""
 
 
-@router.bot_added()
-async def on_bot_added(event: BotAdded):
-    chat = await event.fetch_chat()
-    adder = await event.fetch_from_user()
-
-    try:
-        logging.info("bot_added chat dump: %s", chat.model_dump() if chat else None)
-    except Exception:
-        pass
-
-    if chat is None:
-        await _notify(event.bot, getattr(adder, "user_id", 0),
-                      "Не удалось получить данные чата. Попробуйте переподключить бота.")
-        return
-
-    # Владелец в нашей системе — тот, кто добавил бота; запасной вариант — владелец чата
-    owner_id = getattr(adder, "user_id", None) or getattr(chat, "owner_id", None)
-    if not owner_id:
-        logging.warning("bot_added: не удалось определить owner для chat_id=%s", chat.chat_id)
-        return
-
-    await upsert_user(
-        user_id=owner_id,
-        first_name=getattr(adder, "first_name", "") or "",
-        username=getattr(adder, "username", None),
-    )
-
-    icon = getattr(chat, "icon", None)
-    photo_url = getattr(icon, "url", None) if icon else None
-
-    await upsert_channel(
-        chat_id=chat.chat_id,
-        owner_id=owner_id,
-        title=chat.title or "Без названия",
-        username=None,
-        members_count=getattr(chat, "participants_count", None),
-        photo_url=photo_url,
-    )
-
-    is_admin, can_write = await _check_bot_rights(event.bot, chat.chat_id)
-    if is_admin and can_write:
-        text = f"✅ Канал «{chat.title}» подключён к RandomWay! Можно создавать розыгрыши."
-    else:
-        text = (
-            f"⚠️ Канал «{chat.title}» добавлен, но у бота недостаточно прав.\n"
-            "Выдайте боту права администратора с возможностью публиковать сообщения, "
-            "иначе он не сможет опубликовать пост розыгрыша."
-        )
-    # Подтверждение — в ЛС тому, кто добавил бота (НЕ в канал)
-    await _notify(event.bot, owner_id, text)
-
-
-@router.bot_removed()
-async def on_bot_removed(event: BotRemoved):
-    await deactivate_channel(event.chat_id)
-    logging.info("bot_removed: канал %s помечен неактивным", event.chat_id)
-
-
-@router.message_created(Command("newchannel"))
-async def cmd_newchannel(event: MessageCreated):
-    me = getattr(event.bot, "me", None)
-    bot_name = f"@{me.username}" if me else "нашего бота"
-    await event.message.answer(
-        "Чтобы подключить канал или группу к RandomWay:\n\n"
-        "1. Откройте нужный канал/группу в MAX\n"
-        f"2. Добавьте {bot_name} в администраторы\n"
-        "3. Выдайте право публиковать сообщения\n\n"
-        "Как только добавите — я пришлю подтверждение сюда, в личные сообщения."
+async def channel_instructions(bot: MaxBot) -> str:
+    name = (await bot.get_me()).get("username", "")
+    return (
+        "📢 <b>Как подключить канал или группу</b>\n\n"
+        f"1. Откройте канал → «Администраторы» → добавьте бота <b>@{esc(name)}</b>.\n"
+        "2. Оставьте боту права на публикацию и редактирование сообщений.\n"
+        "3. Готово — я сам пришлю сообщение, что канал добавлен.\n\n"
+        "Если бот уже админ в канале — просто перешлите мне любой пост из него.\n\n"
+        "Для отмены — /cancel"
     )
 
 
-@router.message_created(Command("checkrights"))
-async def cmd_checkrights(event: MessageCreated):
-    """Перепроверить права бота по всем подключённым каналам (актуально сейчас)."""
-    user = await event.fetch_from_user()
-    uid = getattr(user, "user_id", None)
-    if not uid:
-        await event.message.answer("Не удалось определить ваш профиль. Попробуйте /start.")
+async def ask_channel(bot: MaxBot, user_id: int) -> None:
+    await fsm.set(user_id, WAITING_CHANNEL)
+    await reply(bot, user_id, await channel_instructions(bot))
+
+
+async def save_chat(bot: MaxBot, chat_id: int, owner_id: int) -> tuple[dict, bool]:
+    """Записывает канал на owner_id. Возвращает (данные чата из MAX, новый ли канал)."""
+    chat = await bot.get_chat(chat_id)
+    title = (chat.get("title") or "Без названия")[:255]
+    link = chat_public_link(chat)
+    icon = (chat.get("icon") or {}).get("url")
+    count = chat.get("participants_count")
+
+    async with AsyncSessionLocal() as db:
+        existing = await db.scalar(select(Channel).where(Channel.telegram_id == chat_id))
+        if existing:
+            # Чужой канал не «перехватываем»: владелец меняется, только если прежний
+            # владелец больше не администратор этого канала.
+            if existing.owner_id != owner_id and existing.is_active \
+                    and await is_chat_admin(bot, chat_id, existing.owner_id):
+                raise ChannelOwnedByAnother()
+            existing.title, existing.username, existing.invite_link = title, None, link
+            existing.members_count, existing.photo_url = count, icon
+            existing.is_active, existing.owner_id = True, owner_id
+            await db.commit()
+            return chat, False
+        db.add(Channel(telegram_id=chat_id, owner_id=owner_id, title=title, username=None,
+                       invite_link=link, members_count=count, photo_url=icon))
+        await db.commit()
+        return chat, True
+
+
+def _added_text(chat: dict) -> str:
+    kind = "Канал" if chat.get("type") == "channel" else "Группа"
+    count = f"{chat.get('participants_count') or 0:,}".replace(",", " ")
+    text = (f"🎉 {kind} <b>{esc(chat.get('title'))}</b> подключён!\n"
+            f"👥 Участников: <b>{count}</b>\n\n"
+            "Вернитесь в приложение — он уже в списке.")
+    if not chat_public_link(chat):
+        text += ("\n\n⚠️ У канала нет публичной ссылки. Если он будет спонсором, участники "
+                 "не смогут перейти в него из розыгрыша — найдут только через поиск по названию.")
+    return text
+
+
+async def register(bot: MaxBot, chat_id: int, user_id: int) -> None:
+    """Общая часть для bot_added и пересланного поста."""
+    if not await is_chat_admin(bot, chat_id, user_id):
+        await reply(bot, user_id,
+                    "❌ Подключить канал может только его администратор.\n"
+                    "Если бот не видит участников, сделайте его администратором канала и попробуйте снова.")
         return
-
-    channels = await list_channels(uid)
-    if not channels:
-        await event.message.answer("У вас пока нет подключённых каналов.\nДобавьте через /newchannel.")
+    try:
+        chat, _ = await save_chat(bot, chat_id, user_id)
+    except ChannelOwnedByAnother:
+        await reply(bot, user_id, "ℹ️ Этот канал уже подключил другой администратор.\n"
+                                  "Розыгрыши в нём может создавать тот, кто его подключил.",
+                    [await back_keyboard(bot)])
         return
-
-    lines = []
-    for c in channels:
-        is_admin, can_write = await _check_bot_rights(event.bot, c["chat_id"])
-        if is_admin and can_write:
-            mark = "✅ права в порядке"
-        elif is_admin:
-            mark = "⚠️ админ, но нет права на публикацию"
-        else:
-            mark = "❌ бот не админ"
-        lines.append(f"• {c['title']}: {mark}")
-
-    await event.message.answer("Проверка прав бота:\n\n" + "\n".join(lines))
+    await fsm.clear(user_id)
+    await reply(bot, user_id, _added_text(chat), [await back_keyboard(bot)])
 
 
-@router.message_created(Command("mychannels"))
-async def cmd_mychannels(event: MessageCreated):
-    user = await event.fetch_from_user()
-    uid = getattr(user, "user_id", None)
-    if not uid:
-        await event.message.answer("Не удалось определить ваш профиль. Попробуйте /start.")
+async def on_bot_added(bot: MaxBot, update: dict) -> None:
+    chat_id, user = update.get("chat_id"), update.get("user") or {}
+    user_id = user.get("user_id")
+    if not chat_id or not user_id:
         return
+    try:
+        await register(bot, int(chat_id), int(user_id))
+    except MaxApiError as e:
+        logging.error(f"bot_added {chat_id}: {e}")
+        await reply(bot, int(user_id),
+                    "❌ Не получилось подключить канал. Убедитесь, что бот — администратор, "
+                    "и перешлите мне любой пост из канала.")
 
-    channels = await list_channels(uid)
-    if not channels:
-        await event.message.answer("У вас пока нет подключённых каналов.\nДобавьте через /newchannel.")
+
+async def on_bot_removed(bot: MaxBot, update: dict) -> None:
+    chat_id = update.get("chat_id")
+    if not chat_id:
         return
+    async with AsyncSessionLocal() as db:
+        ch = await db.scalar(select(Channel).where(Channel.telegram_id == int(chat_id)))
+        if ch and ch.is_active:
+            ch.is_active = False
+            await db.commit()
+            await reply(bot, ch.owner_id,
+                        f"ℹ️ Бота убрали из «{esc(ch.title)}», канал больше не в списке.\n"
+                        "Чтобы вернуть его — снова добавьте бота администратором.")
 
-    lines = [
-        f"• {c['title']} (id {c['chat_id']}, участников: {c['members_count'] if c['members_count'] is not None else '—'})"
-        for c in channels
-    ]
-    await event.message.answer("Ваши подключённые каналы:\n\n" + "\n".join(lines))
+
+async def on_forward(bot: MaxBot, user_id: int, message: dict) -> bool:
+    """Пересланный пост из канала → подключаем этот канал. True — сообщение обработано."""
+    link = message.get("link") or {}
+    chat_id = link.get("chat_id")
+    if link.get("type") != "forward" or not chat_id:
+        return False
+    try:
+        await bot.get_my_membership(int(chat_id))
+    except MaxApiError:
+        await reply(bot, user_id, "❌ Бота нет в этом канале. Сначала добавьте его администратором.\n\n"
+                    + await channel_instructions(bot))
+        return True
+    try:
+        await register(bot, int(chat_id), user_id)
+    except MaxApiError as e:
+        logging.error(f"forward register {chat_id}: {e}")
+        await reply(bot, user_id, "❌ Не получилось подключить канал. Проверьте, что бот — администратор.")
+    return True

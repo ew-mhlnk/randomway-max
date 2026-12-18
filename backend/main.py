@@ -1,115 +1,122 @@
-"""backend/main.py — MAX version
-
-Тонкий слой сборки:
-  • создаёт FastAPI-приложение
-  • подключает MAX-вебхук через FastAPIMaxWebhook (свой /webhook + проверка секрета)
-  • на старте регистрирует подписку вебхука в MAX и команды бота
-  • отдаёт /health (проверка Postgres + Redis)
-
-Вся логика бота — в handlers/, вся бизнес-логика — в services/ (позже),
-REST — в api/. main.py остаётся тонким.
-"""
+import os
+import hmac
+import hashlib
 import logging
 from contextlib import asynccontextmanager
 
 import uvicorn
-from fastapi import FastAPI
+from dotenv import load_dotenv
+from fastapi import FastAPI, Request, HTTPException, BackgroundTasks
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from maxapi.webhook.fastapi import FastAPIMaxWebhook
 
-from config import settings
-from bot_instance import bot, dp
-from handlers import setup_handlers
 from api import api_router
+from services.max_api import MaxBot
+from handlers.dispatcher import handle_update, update_key, UPDATE_TYPES, BOT_COMMANDS
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
+load_dotenv()
 
-# 1) Подключаем хендлеры к диспетчеру
-setup_handlers(dp)
+BOT_TOKEN      = os.getenv("BOT_TOKEN", "")
+WEBHOOK_URL    = os.getenv("WEBHOOK_URL", "https://api-max.randomway.pro").rstrip("/")
+WEBHOOK_PATH   = "/webhook"
+WEBHOOK_SECRET = hashlib.sha256(("max-webhook:" + BOT_TOKEN).encode()).hexdigest()[:32]
+FRONTEND_ORIGINS = [o.strip() for o in os.getenv(
+    "FRONTEND_ORIGINS", "https://max.randomway.pro").split(",") if o.strip()]
 
-# 2) MAX webhook-адаптер: сам проверяет заголовок X-Max-Bot-Api-Secret
-webhook = FastAPIMaxWebhook(dp=dp, bot=bot, secret=settings.resolved_webhook_secret)
+bot = MaxBot(BOT_TOKEN)
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Инициализация диспетчера MAX делается его собственным lifespan —
-    # оборачиваем его и добавляем свою стартовую логику.
-    async with webhook.lifespan(app):
-        # Кто мы (заодно наполняем bot.me для кнопки мини-аппа)
-        try:
-            me = await bot.get_me()
-            logging.info("🤖 Bot: @%s (id=%s)", me.username, me.user_id)
-        except Exception as e:
-            logging.error("get_me failed: %s", e)
-
-        # Регистрируем вебхук на стороне MAX
-        try:
-            await bot.subscribe_webhook(
-                url=settings.full_webhook_url,
-                secret=settings.resolved_webhook_secret,
-            )
-            logging.info("✅ Webhook подписан: %s", settings.full_webhook_url)
-        except Exception as e:
-            logging.error("subscribe_webhook failed: %s", e)
-
-        # Команды бота
-        try:
-            from maxapi.types import BotCommand
-            await bot.set_my_commands(
-                BotCommand(name="start", description="Открыть RandomWay"),
-                BotCommand(name="newchannel", description="Подключить канал или группу"),
-                BotCommand(name="mychannels", description="Мои подключённые каналы"),
-                BotCommand(name="checkrights", description="Проверить права бота в каналах"),
-                BotCommand(name="newpost", description="Создать пост для розыгрыша"),
-                BotCommand(name="myposts", description="Мои посты"),
-                BotCommand(name="cancel", description="Отменить текущее действие"),
-                BotCommand(name="publish", description="Опубликовать розыгрыш"),
-                BotCommand(name="finish", description="Завершить розыгрыш и выбрать победителей"),
-            )
-        except Exception as e:
-            logging.error("set_my_commands failed: %s", e)
-
-        yield
+    app.state.bot = bot
+    app.state.bot_id = 0
+    try:
+        me = await bot.get_me()
+        os.environ["BOT_USERNAME"] = me.get("username") or ""
+        app.state.bot_id = me.get("user_id") or 0
+        logging.info(f"✅ MAX бот: @{me.get('username')} (id {me.get('user_id')})")
+    except Exception as e:
+        logging.error(f"MAX get_me failed: {e}")
+    try:
+        await bot.set_commands(BOT_COMMANDS)
+    except Exception as e:
+        logging.warning(f"set_commands failed: {e}")
+    try:
+        url = f"{WEBHOOK_URL}{WEBHOOK_PATH}"
+        # Убираем старые подписки на другие адреса, чтобы события не уходили «в никуда»
+        for sub in await bot.get_subscriptions():
+            if sub.get("url") and sub["url"] != url:
+                await bot.unsubscribe(sub["url"])
+        await bot.subscribe(url, UPDATE_TYPES, WEBHOOK_SECRET)
+        logging.info(f"✅ Вебхук MAX: {url}")
+    except Exception as e:
+        logging.error(f"Webhook setup failed: {e}")
+    yield
 
 
 app = FastAPI(lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[settings.mini_app_url],
+    allow_origins=FRONTEND_ORIGINS,
     allow_credentials=True,
     allow_methods=["GET", "POST", "DELETE", "PUT", "PATCH"],
     allow_headers=["Authorization", "Content-Type"],
 )
 
-# Маршрут вебхука MAX (POST /webhook)
-webhook.setup(app, path=settings.webhook_path)
-
-# REST API мини-приложения
 app.include_router(api_router)
+
+
+async def _is_duplicate(update: dict) -> bool:
+    key = update_key(update)
+    if not key:
+        return False
+    try:
+        from api.dependencies import get_redis
+        r = await get_redis()
+        return not await r.set(key, "1", nx=True, ex=3600)
+    except Exception:
+        return False
+
+
+async def process_update_safe(update: dict):
+    try:
+        if await _is_duplicate(update):
+            return
+        await handle_update(bot, update)
+    except Exception as e:
+        logging.error(f"❌ Ошибка при обработке события MAX: {e}", exc_info=True)
+
+
+@app.post(WEBHOOK_PATH)
+async def max_webhook(request: Request, bg_tasks: BackgroundTasks):
+    secret = request.headers.get("X-Max-Bot-Api-Secret", "")
+    if not hmac.compare_digest(secret, WEBHOOK_SECRET):
+        raise HTTPException(status_code=403, detail="Invalid secret")
+    update = await request.json()
+    if isinstance(update, dict):
+        bg_tasks.add_task(process_update_safe, update)
+    return JSONResponse({"ok": True})
 
 
 @app.get("/health")
 async def health():
     from database import engine
     import redis.asyncio as aioredis
-    from sqlalchemy import text
-
     errors = {}
     try:
         async with engine.connect() as conn:
+            from sqlalchemy import text
             await conn.execute(text("SELECT 1"))
     except Exception as e:
         errors["postgres"] = str(e)
     try:
-        r = await aioredis.from_url(settings.redis_url, socket_connect_timeout=2)
+        r = aioredis.from_url(os.getenv("REDIS_URL", "redis://localhost:6379/0"), socket_connect_timeout=2)
         await r.ping()
         await r.aclose()
     except Exception as e:
         errors["redis"] = str(e)
-
     if errors:
         return JSONResponse(status_code=503, content={"status": "unhealthy", "errors": errors})
     return {"status": "ok"}
