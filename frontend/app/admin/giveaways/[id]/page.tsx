@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import { ArrowLeft, Save, ShieldAlert, CheckCircle2 } from 'lucide-react';
 
-const API = 'https://api.randomway.pro/api/v1';
+import { API } from '@/lib/config';
 
 export default function AdminGiveawayDetail() {
   const params = useParams();

@@ -13,21 +13,21 @@ declare global {
 }
 // ===========================
 
-const API = 'https://api.randomway.pro/api/v1';
-const BOT  = process.env.NEXT_PUBLIC_BOT_USERNAME   || 'randomwaybot';
-const APP  = process.env.NEXT_PUBLIC_APP_SHORT_NAME || 'randomway';
+import { API } from '@/lib/config';
+import { appLink, botLink, shareLink } from '@/lib/config';
 
-/** Ссылки на каналы/бусты открываем внутри Telegram, а не во внешнем браузере. */
-function openInTelegram(e: React.MouseEvent, url?: string | null) {
+/** Ссылки на каналы открываем внутри MAX, а не во внешнем браузере. */
+function openInTelegram(e: React.MouseEvent, url?: string | null, title?: string) {
   e.preventDefault();
   if (!url || url === '#') {
-    window.Telegram?.WebApp?.showAlert('Ссылка на канал недоступна. Попросите организатора проверить права бота в канале.');
+    window.Telegram?.WebApp?.showAlert(title
+      ? `У канала «${title}» нет публичной ссылки. Найдите его в поиске MAX по названию, подпишитесь и вернитесь сюда.`
+      : 'Ссылка недоступна.');
     return;
   }
   const tg = window.Telegram?.WebApp as any;
   if (!tg) { window.open(url, '_blank'); return; }
-  if (/^(https?:\/\/)?(t\.me|telegram\.me)\//i.test(url) || url.startsWith('tg://')) tg.openTelegramLink(url);
-  else tg.openLink(url);
+  tg.openTelegramLink(url);
 }
 
 const EFFECTS = [
@@ -37,12 +37,9 @@ const EFFECTS = [
   '/mascots/4.webp',
 ];
 
-// ── БАГ 4 ИСПРАВЛЕН: реферальная ссылка должна вести через /start бота,
-// а не через Mini App short name напрямую
-// Формат: https://t.me/BOT?start=gw_ID_ref_CODE  (открывает бота, бот редиректит в МА)
-// Но так как у нас Mini App — используем tg://resolve с startapp параметром
+// Реферальная ссылка сразу открывает мини-приложение на этом розыгрыше
 function makeRefLink(id: string, refCode: string): string {
-  return `https://t.me/${BOT}/${APP}?startapp=gw_${id}_ref_${refCode}`;
+  return appLink(`gw_${id}_ref_${refCode}`);
 }
 
 type Screen = 'initial' | 'loading' | 'captcha' | 'checking' | 'missing' | 'joined' | 'done' | 'not_started' | 'error';
@@ -79,7 +76,7 @@ export default function JoinPage() {
   const [missing, setMissing] = useState<any[]>([]);
   const [refCode, setRefCode] = useState<string | null>(null);
   const [boostOpen, setBoostOpen]         = useState(false);
-  const [activeTab, setActiveTab]         = useState<BoostTab>('boosts');
+  const [activeTab, setActiveTab]         = useState<BoostTab>('invites'); // в MAX бустов нет
   const [checkingBoost, setCheckingBoost] = useState(false);
   const [countdown, setCountdown]         = useState('');
   const [sparkles, setSparkles] = useState<
@@ -274,7 +271,7 @@ export default function JoinPage() {
     const link = makeRefLink(id, part.referral_code);
     haptic?.impactOccurred('medium');
     window.Telegram?.WebApp.openTelegramLink(
-      `https://t.me/share/url?url=${encodeURIComponent(link)}&text=${encodeURIComponent('🎁 Участвуй в розыгрыше!')}`
+      shareLink(`🎁 Участвуй в розыгрыше! ${link}`)
     );
   };
 
@@ -348,7 +345,7 @@ export default function JoinPage() {
       <div style={{ display: 'flex', flexDirection: 'column', gap: 10, flex: 1 }}>
         {missing.map((ch, i) => (
           <a key={i} href={ch.url}
-            onClick={e => { haptic?.impactOccurred('light'); openInTelegram(e, ch.url); }}
+            onClick={e => { haptic?.impactOccurred('light'); openInTelegram(e, ch.url, ch.title); }}
             style={{ background: '#2E2F33', borderRadius: 22, padding: '16px',
               display: 'flex', alignItems: 'center', justifyContent: 'space-between',
               textDecoration: 'none' }}>
@@ -424,7 +421,7 @@ export default function JoinPage() {
     return infoScreen(
       '🏁', 'Розыгрыш завершён', 'Итоги уже подведены. Посмотреть победителей можно в боте.',
       { label: 'Посмотреть результаты', onClick: () =>
-          window.Telegram?.WebApp.openTelegramLink(`https://t.me/${BOT}?start=checklot${id}`) },
+          window.Telegram?.WebApp.openTelegramLink(botLink(`checklot${id}`)) },
     );
   }
 
@@ -578,7 +575,7 @@ export default function JoinPage() {
 
               {/* Табы */}
               <div style={{ display: 'flex', gap: 8, padding: '18px 16px 0' }}>
-                {(['boosts', 'invites'] as BoostTab[]).map(tab => (
+                {(['boosts', 'invites'] as BoostTab[]).filter(t => t === 'invites' ? gw.use_invites : gw.use_boosts).map(tab => (
                   <button key={tab}
                     onClick={() => { haptic?.selectionChanged(); setActiveTab(tab); }}
                     style={{ flex: 1, height: 40, borderRadius: 30, cursor: 'pointer',
@@ -675,7 +672,7 @@ export default function JoinPage() {
                       <span style={{ fontSize: 12, color: 'rgba(255,255,255,0.4)',
                         fontFamily: 'monospace', overflow: 'hidden', textOverflow: 'ellipsis',
                         whiteSpace: 'nowrap', maxWidth: '78%' }}>
-                        t.me/{BOT}/{APP}?startapp=gw_{id}_ref_{part.referral_code}
+                        {makeRefLink(id, part.referral_code).replace(/^https:\/\//, '')}
                       </span>
                       <span style={{ fontSize: 11, color: '#0095FF', fontWeight: 700,
                         flexShrink: 0, marginLeft: 8 }}>

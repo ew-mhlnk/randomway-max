@@ -15,7 +15,7 @@ export function AnalyticsCards({ analytics }: AnalyticsCardsProps) {
     { title: "Участники", value: analytics.total_participants, icon: <Users size={18} className="text-blue-400" /> },
     { title: "Хитрецы", value: analytics.cheaters_caught, icon: <ShieldAlert size={18} className="text-red-400" /> },
     { title: "Виральность", value: analytics.viral_joins, icon: <Share2 size={18} className="text-pink-400" /> },
-    { title: "Собрано бустов", value: analytics.total_boosts, icon: <Zap size={18} className="text-yellow-400" /> },
+    { title: "Остались в игре", value: Math.max(0, (analytics.total_participants || 0) - (analytics.cheaters_caught || 0)), icon: <Zap size={18} className="text-yellow-400" /> },
   ];
 
   return (

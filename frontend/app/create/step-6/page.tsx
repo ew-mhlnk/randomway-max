@@ -16,7 +16,7 @@ export function Step6Page() {
     if (store.winnersCount < 1) { window.Telegram?.WebApp.showAlert('Минимум 1 победитель'); return; }
     if (store.winnersCount > 100) { window.Telegram?.WebApp.showAlert('Максимум 100 победителей'); return; }
     haptic?.impactOccurred('medium');
-    router.push('/create/step-7');
+    router.push('/create/step-8'); // шаг 7 (бусты) в MAX не нужен
   };
 
   return (

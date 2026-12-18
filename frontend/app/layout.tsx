@@ -6,27 +6,17 @@ import Script from 'next/script'; // 🚀 Импортируем оптимиз�
 
 export const metadata: Metadata = {
   title: 'RandomWay — честные розыгрыши',
-  description: 'Платформа для проведения розыгрышей в Telegram',
+  description: 'Платформа для проведения розыгрышей в MAX',
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="ru" className="dark">
       <head>
-        {/* 🚀 ЛЕЧЕНИЕ iOS: Гарантируем загрузку SDK до выполнения любого React-кода */}
-        <Script 
-          src="https://telegram.org/js/telegram-web-app.js" 
-          strategy="beforeInteractive" 
-        />
-        <script
-          dangerouslySetInnerHTML={{
-            __html: `
-              try {
-                var tg = window.Telegram && window.Telegram.WebApp;
-                if (tg) { tg.ready(); tg.expand(); if (tg.isFullscreen) tg.exitFullscreen(); }
-              } catch(e) {}
-            `,
-          }}
+        {/* MAX Bridge: загружаем до любого React-кода, чтобы window.WebApp уже был на месте */}
+        <Script
+          src="https://st.max.ru/js/max-web-app.js"
+          strategy="beforeInteractive"
         />
       </head>
       <body>

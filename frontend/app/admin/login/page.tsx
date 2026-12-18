@@ -1,7 +1,7 @@
 'use client';
 import { useState } from 'react';
 import { useRouter } from 'next/navigation';
-const API = 'https://api.randomway.pro/api/v1';
+import { API } from '@/lib/config';
 
 export default function AdminLogin() {
   const [username, setUsername] = useState('');

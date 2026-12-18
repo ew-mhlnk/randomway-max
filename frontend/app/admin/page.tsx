@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { Users, Gift, Activity, LogOut } from 'lucide-react';
 
-const API = 'https://api.randomway.pro/api/v1';
+import { API } from '@/lib/config';
 
 type TabKey = 'active' | 'completed' | 'cancelled';
 const ACTIVE_STATUSES = ['active', 'pending', 'finalizing', 'pending_confirmation', 'draft'];

@@ -4,7 +4,7 @@ import { useRouter } from 'next/navigation';
 import { useTelegram } from '@/app/providers/TelegramProvider';
 import PageHeader from '@/components/PageHeader';
 
-const API = 'https://api.randomway.pro/api/v1';
+import { API } from '@/lib/config';
 
 interface GiveawayData {
   id: number;

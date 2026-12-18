@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { useTelegram } from './providers/TelegramProvider';
 import { useGiveawayStore } from '@/store/useGiveawayStore';
+import { NEWS_URL } from '@/lib/config';
 
 export default function Dashboard() {
   const { haptic, isLoading } = useTelegram();
@@ -17,26 +18,29 @@ export default function Dashboard() {
   const hasDraft = mounted && !!draft.lastStep
     && (!!draft.title.trim() || draft.lastStep !== '/create/step-1');
 
+  // Параметр запуска: из поста розыгрыша (gw_...) или из кнопки бота «вернуться в приложение» (p_...)
   useEffect(() => {
     const tg = window.Telegram?.WebApp;
-    const startParam = (tg?.initDataUnsafe as any)?.start_param;
-    if (startParam && startParam.startsWith('gw_')) {
-      setIsRedirecting(true);
-      const giveawayId = startParam.split('_')[1];
-      router.replace(`/join/${giveawayId}`);
-    }
+    const startParam: string = (tg?.initDataUnsafe as any)?.start_param || '';
+    let target = '';
+    const gw = startParam.match(/^gw_(\d+)/);
+    const create = startParam.match(/^p_create1(?:_tpl(\d+))?$/);
+    if (gw) target = `/join/${gw[1]}`;
+    else if (/^p_templates(_tpl\d+)?$/.test(startParam)) target = '/templates';
+    else if (startParam === 'p_giveaways') target = '/giveaways';
+    else if (create) target = '/create/step-1' + (create[1] ? `?tpl=${create[1]}` : '');
+    if (!target) return;
+    // Один и тот же запуск не перекидывает повторно (например, при возврате «Назад» на главную)
+    const key = `rw_start_${startParam}_${(tg?.initDataUnsafe as any)?.auth_date || ''}`;
+    try { if (sessionStorage.getItem(key)) return; sessionStorage.setItem(key, '1'); } catch { /* без хранилища */ }
+    setIsRedirecting(true);
+    router.replace(target);
   }, [router]);
 
-  // 🚀 Функция для бесшовного открытия Telegram-ссылок внутри мессенджера
   const handleNewsClick = (e: React.MouseEvent) => {
     e.preventDefault();
     haptic?.impactOccurred('light');
-    const tg = window.Telegram?.WebApp;
-    if (tg && typeof tg.openTelegramLink === 'function') {
-      tg.openTelegramLink('https://t.me/therandomway');
-    } else {
-      window.open('https://t.me/therandomway', '_blank');
-    }
+    window.Telegram?.WebApp?.openTelegramLink(NEWS_URL);
   };
 
   if (isLoading || isRedirecting) {
@@ -162,17 +166,16 @@ export default function Dashboard() {
         </div>
       )}
 
-      {/* ── 🚀 НОВОЕ: НОВОСТИ И ОБНОВЛЕНИЯ БОТА ── */}
-      <div className="mt-auto pt-8 pb-4 text-center text-xs text-[#7D7D7D] animate-in fade-in duration-500">
-        обновления и новости бота тут:{' '}
-        <a
-          href="https://t.me/therandomway"
-          onClick={handleNewsClick}
-          className="text-[#0095FF] hover:underline font-semibold ml-0.5"
-        >
-          t.me/therandomway
-        </a>
-      </div>
+      {/* ── НОВОСТИ И ОБНОВЛЕНИЯ (если задан NEXT_PUBLIC_NEWS_URL) ── */}
+      {NEWS_URL && (
+        <div className="mt-auto pt-8 pb-4 text-center text-xs text-[#7D7D7D] animate-in fade-in duration-500">
+          обновления и новости бота тут:{' '}
+          <a href={NEWS_URL} onClick={handleNewsClick}
+            className="text-[#0095FF] hover:underline font-semibold ml-0.5">
+            {NEWS_URL.replace(/^https?:\/\//, '')}
+          </a>
+        </div>
+      )}
     </main>
   );
 }

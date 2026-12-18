@@ -2,14 +2,14 @@
 
 import { errorText } from '@/lib/apiError';
 import { useState } from 'react';
-import { BOT_USERNAME } from '@/lib/openBotChat';
+import { botLink } from '@/lib/config';
 import { useRouter } from 'next/navigation';
 import { useTelegram } from '@/app/providers/TelegramProvider';
 import { useGiveawayStore, MASCOTS } from '@/store/useGiveawayStore';
 import PageHeader from '@/components/PageHeader';
 import GradientButton from '@/components/GradientButton';
 
-const API = 'https://api.randomway.pro/api/v1';
+import { API } from '@/lib/config';
 
 const COLOR_LABELS: Record<string, string> = {
   default: 'По умолчанию', green: 'Зелёный', red: 'Красный', blue: 'Синий',
@@ -37,18 +37,18 @@ export default function Step11Page() {
         template_id:    store.templateId,
         button_text:    store.getButtonText(),
         button_emoji:   store.buttonEmoji,           // Исправлено: всегда передаем обычный эмодзи
-        button_color:   store.buttonColor,
-        button_custom_emoji_id: store.buttonCustomEmojiId || null,  // Отдельно ID кастомного
+        button_color:   'default',          // в MAX нет цветных кнопок
+        button_custom_emoji_id: null,
         mascot_id:      store.mascotId,
         sponsor_channels:  store.sponsorChannels,
         publish_channels:  store.publishChannels,
         result_channels:   store.resultChannels,
-        boost_channels:    store.boostChannels,
+        boost_channels:    [],
         start_immediately: store.startImmediately,
         start_date: store.startDate ? new Date(store.startDate).toISOString() : null,
         end_date:   store.endDate   ? new Date(store.endDate).toISOString()   : null,
         winners_count: store.winnersCount,
-        use_boosts:    store.useBoosts,
+        use_boosts:    false,
         use_invites:   store.useInvites,
         max_invites:   store.maxInvites,
         use_captcha:   store.useCaptcha,
@@ -137,7 +137,7 @@ export default function Step11Page() {
               </GradientButton>
             )}
             <button
-              onClick={() => window.Telegram?.WebApp?.openTelegramLink(`https://t.me/${BOT_USERNAME}`)}
+              onClick={() => window.Telegram?.WebApp?.openTelegramLink(botLink())}
               style={{ height: 50, borderRadius: 18, background: 'rgba(255,255,255,0.06)',
                 border: '1px solid rgba(255,255,255,0.12)', color: '#fff', fontSize: 15, cursor: 'pointer' }}>
               Посмотреть превью в боте
@@ -159,14 +159,9 @@ export default function Step11Page() {
     ['Каналы-спонсоры',  `${store.sponsorChannels.length} шт.`],
     ['Публикация',       `${store.publishChannels.length} шт.`],
     ['Каналы итогов',    `${store.resultChannels.length} шт.`],
-    ...(store.useBoosts && store.boostChannels.length > 0
-      ? [['Каналы для буста', `${store.boostChannels.length} шт.`] as [string, string]]
-      : []),
     ['Начало',           store.startImmediately ? 'Сразу' : new Date(store.startDate!).toLocaleString('ru')],
     ['Подведение итогов', store.endDate ? new Date(store.endDate).toLocaleString('ru') : '—'],
-    ['Цвет кнопки',      COLOR_LABELS[store.buttonColor] || store.buttonColor],
     ['Бонусы',           [
-        store.useBoosts  && 'Бусты',
         store.useInvites && `Инвайты (до ${store.maxInvites})`,
       ].filter(Boolean).join(', ') || 'Нет'],
     ['Защита от ботов',  store.useCaptcha ? 'Включена' : 'Выключена'],

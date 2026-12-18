@@ -5,8 +5,8 @@ import PageHeader from './PageHeader';
 import GradientButton from './GradientButton';
 import { startAddChatFlow, PreparedIds } from '@/lib/addChatFlow';
 import { useRefreshOnReturn } from '@/lib/useRefreshOnReturn';
-export const API = 'https://api.randomway.pro/api/v1';
-const BOT = (process.env.NEXT_PUBLIC_BOT_USERNAME || 'randomwaybot').toLowerCase().replace('_', '');
+import { API } from '@/lib/config';
+import { BOT_USERNAME as BOT } from '@/lib/config';
 interface Channel {
   id: number; title: string; has_photo: boolean; photo_url?: string; members_formatted: string;
 }
@@ -28,19 +28,6 @@ export default function ChannelPickerStep({ title, subtitle, emptyHint, selected
   useEffect(() => { loadChannels(); }, [initData]);
   // Вернулись из бота / развернули приложение — подтягиваем свежий список
   useRefreshOnReturn(loadChannels, !!initData);
-  // Предзагружаем prepared-кнопки сразу при монтировании (лечит блокировку жестов на iOS WebKit)
-  useEffect(() => {
-    if (!initData) return;
-    fetch(`${API}/channels/prepared-request-chat`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${initData}` }
-    })
-    .then(r => r.json())
-    .then(data => {
-      if (data.status === 'success') setPrepared(data);
-    })
-    .catch(console.error);
-  }, [initData]);
   const handleAddChannel = () => {
     startAddChatFlow({ api: API, bot: BOT, initData, prepared, haptic, setBusy: setAddingChannel, onAdded: loadChannels });
   };

@@ -1,8 +1,12 @@
 'use client';
 
 import { createContext, useContext, useEffect, useState, ReactNode } from 'react';
+import { API } from '@/lib/config';
+import { installTelegramShim } from '@/lib/maxBridge';
 
-const API = 'https://api.randomway.pro/api/v1';
+// До первого рендера: все экраны обращаются к window.Telegram.WebApp,
+// а в MAX его собирает мост поверх window.WebApp (MAX Bridge)
+if (typeof window !== 'undefined') installTelegramShim();
 
 interface TelegramUser {
   id: number;
@@ -43,27 +47,17 @@ export function TelegramProvider({ children }: { children: ReactNode }) {
       return; 
     }
 
+    installTelegramShim();
     const tg = window.Telegram?.WebApp;
-    if (!tg) {
+    // Открыто не из MAX (обычный браузер): данных запуска нет — работать нельзя
+    if (!tg || !tg.initData) {
       setIsWebBlocked(true);
       setIsLoading(false);
       return;
     }
 
     tg.ready();
-    tg.expand();
-    if (tg.isFullscreen) {
-      tg.exitFullscreen();
-    }
-
-    const platform = tg.platform || '';
-    if (['weba', 'webk', 'web', 'unknown'].includes(platform)) {
-      setIsWebBlocked(true);
-      setIsLoading(false);
-      return;
-    }
-
-    document.documentElement.classList.toggle('dark', tg.colorScheme === 'dark');
+    document.documentElement.classList.add('dark');
 
     const tgUser = tg.initDataUnsafe?.user;
     if (tgUser) setUser(tgUser);
@@ -93,7 +87,7 @@ export function TelegramProvider({ children }: { children: ReactNode }) {
       <div className="min-h-screen bg-[#0a0a0a] flex flex-col items-center justify-center p-6 text-center">
         <span className="text-6xl mb-6">📱</span>
         <h1 className="text-2xl font-bold text-white mb-2">Доступ ограничен</h1>
-        <p className="text-gray-400 text-sm">Пожалуйста, откройте бота в приложении Telegram.</p>
+        <p className="text-gray-400 text-sm">Откройте RandomWay через бота в мессенджере MAX.</p>
       </div>
     );
   }

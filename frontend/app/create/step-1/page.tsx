@@ -11,7 +11,7 @@ import GradientButton from '@/components/GradientButton';
 import BottomSheet from '@/components/BottomSheet';
 import EmojiPickerSheet from '@/components/EmojiPickerSheet';
 
-export const API = 'https://api.randomway.pro/api/v1';
+import { API } from '@/lib/config';
 
 function Label({ children }: { children: React.ReactNode }) {
   return (
@@ -117,7 +117,7 @@ export default function Step1Page() {
       if (!res.ok) { tg.showAlert('Не удалось запустить создание поста.'); return; }
       setPostOpen(false);
       openBotChat(BOT_USERNAME,
-        'Отправьте боту текст поста (можно с картинкой). Всё, что вы уже заполнили, сохранится — бот вернёт вас на этот шаг.');
+        'Отправьте боту текст поста (можно с картинками или видео). Всё, что вы уже заполнили, сохранится — бот вернёт вас на этот шаг.');
     } catch {
       tg.showAlert('Ошибка связи с сервером.');
     }
@@ -208,27 +208,12 @@ export default function Step1Page() {
             <Label>Эмодзи</Label>
             <button onClick={() => setEmojiOpen(true)} style={{
               width: 64, height: 44, background: '#202020', borderRadius: 15,
-              border: store.buttonCustomEmojiId ? '1px solid rgba(0,149,255,0.45)' : '1px solid rgba(255,255,255,0.06)',
+              border: '1px solid rgba(255,255,255,0.06)',
               display: 'flex', alignItems: 'center', justifyContent: 'center',
               fontSize: store.buttonEmoji ? 22 : 16, cursor: 'pointer',
               color: store.buttonEmoji ? 'inherit' : 'rgba(255,255,255,0.3)',
             }}>
-              {store.buttonCustomEmojiId ? '✨' : (store.buttonEmoji || '+')}
-            </button>
-          </div>
-          <div style={{ flex: 1 }}>
-            <Label>Цвет кнопки</Label>
-            <button onClick={() => setColorOpen(true)} style={{
-              ...fieldStyle, display: 'flex', alignItems: 'center', gap: 10, cursor: 'pointer' }}>
-              <span style={{ width: 13, height: 13, borderRadius: '50%',
-                background: curColor.hex, flexShrink: 0,
-                border: curColor.value === 'default' ? '1px solid rgba(255,255,255,0.3)' : 'none' }} />
-              <span style={{ flex: 1, fontSize: 13, color: 'rgba(255,255,255,0.72)', textAlign: 'left' }}>
-                {curColor.label}
-              </span>
-              <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
-                <path d="M4 6l4 4 4-4" stroke="rgba(255,255,255,0.3)" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/>
-              </svg>
+              {store.buttonEmoji || '+'}
             </button>
           </div>
         </div>
@@ -239,14 +224,12 @@ export default function Step1Page() {
             <span style={{ fontSize: 10, color: '#424141' }}>Превью:</span>
             <div style={{
               padding: '7px 18px', borderRadius: 20, fontSize: 13, fontWeight: 500,
-              background: curColor.hex,
-              border: curColor.value === 'default' ? '1px solid rgba(255,255,255,0.25)' : 'none',
-              color: curColor.preview,
+              background: 'rgba(255,255,255,0.08)',
+              border: '1px solid rgba(255,255,255,0.25)',
+              color: '#fff',
               display: 'flex', alignItems: 'center', gap: 6 }}>
               {/* Эмодзи только если задано */}
-              {(store.buttonCustomEmojiId || store.buttonEmoji) && (
-                <span>{store.buttonCustomEmojiId ? '✨' : store.buttonEmoji}</span>
-              )}
+              {store.buttonEmoji && <span>{store.buttonEmoji}</span>}
               <span>{finalText}</span>
             </div>
           </div>
@@ -303,42 +286,15 @@ export default function Step1Page() {
               })}
       </BottomSheet>
 
-      {/* Sheet: Цвет кнопки */}
-      <BottomSheet isOpen={colorOpen} onClose={() => setColorOpen(false)} title="Цвет кнопки" maxHeight="50vh">
-        {COLORS.map(opt => {
-          const isActive = store.buttonColor === opt.value;
-          return (
-            <button key={opt.value} onClick={() => { haptic?.selectionChanged(); store.updateField('buttonColor', opt.value); setColorOpen(false); }}
-              style={{ display: 'flex', alignItems: 'center', gap: 14, padding: '14px 4px',
-                background: 'none', border: 'none', borderBottom: '1px solid rgba(255,255,255,0.05)',
-                cursor: 'pointer', width: '100%' }}>
-              <div style={{ width: 22, height: 22, borderRadius: '50%', flexShrink: 0,
-                background: opt.hex,
-                border: opt.value === 'default' ? '2px solid rgba(255,255,255,0.3)' : (isActive ? '3px solid rgba(255,255,255,0.5)' : '3px solid transparent'),
-                boxSizing: 'border-box', transition: 'border 0.14s' }} />
-              <span style={{ fontSize: 14, color: isActive ? '#fff' : 'rgba(255,255,255,0.68)', fontWeight: isActive ? 500 : 400, flex: 1 }}>
-                {opt.label}
-              </span>
-              {isActive && <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
-                <path d="M3 8l4 4 6-7" stroke="#0095FF" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/>
-              </svg>}
-            </button>
-          );
-        })}
-        <p style={{ fontSize: 10, color: '#424141', marginTop: 14, lineHeight: 1.5 }}>
-          Цвет кнопки задаётся через поле <span style={{ fontFamily: 'monospace', color: 'rgba(255,255,255,0.3)' }}>style</span> (Telegram Bot API 9.4, февраль 2026).
-        </p>
-      </BottomSheet>
-
       {/* Sheet: Эмодзи */}
       <EmojiPickerSheet
         isOpen={emojiOpen}
         onClose={() => setEmojiOpen(false)}
         selectedEmoji={store.buttonEmoji}
-        customEmojiId={store.buttonCustomEmojiId}
-        onSelect={(emoji, customId) => {
+        customEmojiId=""
+        onSelect={(emoji) => {
           store.updateField('buttonEmoji', emoji);
-          store.updateField('buttonCustomEmojiId', customId);
+          store.updateField('buttonCustomEmojiId', '');
         }}
       />
     </div>

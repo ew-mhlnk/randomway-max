@@ -7,9 +7,9 @@ import { useTelegram } from '../providers/TelegramProvider';
 import PageHeader from '../../components/PageHeader';
 import GradientButton from '../../components/GradientButton';
 
-export const API = 'https://api.randomway.pro/api/v1';
+import { API } from '@/lib/config';
 // 🚀 Подтягиваем юзернейм твоего бота из настроек или используем по умолчанию
-const BOT = process.env.NEXT_PUBLIC_BOT_USERNAME || 'randomwaybot';
+import { BOT_USERNAME as BOT } from '@/lib/config';
 
 interface Template { id: number; preview: string; media_type: string | null; button_text: string; }
 

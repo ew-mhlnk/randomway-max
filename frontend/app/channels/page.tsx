@@ -5,8 +5,8 @@ import PageHeader from '../../components/PageHeader';
 import GradientButton from '../../components/GradientButton';
 import { startAddChatFlow, PreparedIds } from '@/lib/addChatFlow';
 import { useRefreshOnReturn } from '@/lib/useRefreshOnReturn';
-export const API = 'https://api.randomway.pro/api/v1';
-const BOT = (process.env.NEXT_PUBLIC_BOT_USERNAME || 'randomwaybot').toLowerCase().replace('_', '');
+import { API } from '@/lib/config';
+import { BOT_USERNAME as BOT } from '@/lib/config';
 interface Channel {
   id: number;
   title: string;
@@ -93,18 +93,6 @@ export default function ChannelsPage() {
   };
   useEffect(() => { if (initData) load(); }, [initData]);
   useRefreshOnReturn(load, !!initData);
-  useEffect(() => {
-    if (!initData) return;
-    fetch(`${API}/channels/prepared-request-chat`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${initData}` }
-    })
-    .then(r => r.json())
-    .then(data => {
-      if (data.status === 'success') setPrepared(data);
-    })
-    .catch(console.error);
-  }, [initData]);
   const handleAdd = () => {
     startAddChatFlow({ api: API, bot: BOT, initData, prepared, haptic, setBusy: setAdding, onAdded: load });
   };
@@ -115,7 +103,7 @@ export default function ChannelsPage() {
       const data = await res.json().catch(() => ({}));
       haptic?.notificationOccurred(data.invite_ok === false ? 'warning' : 'success');
       if (data.invite_ok === false) {
-        window.Telegram?.WebApp.showAlert('Канал закрытый, а у бота нет права «Пригласительные ссылки». Без него участники не смогут подписаться. Включите право в настройках администраторов канала и нажмите «Обновить» ещё раз.');
+        window.Telegram?.WebApp.showAlert('У канала нет публичной ссылки. Если он будет спонсором, участники не смогут перейти в него из розыгрыша — только найти по названию. Сделайте канал публичным и нажмите «Обновить» ещё раз.');
       }
       load();
     }

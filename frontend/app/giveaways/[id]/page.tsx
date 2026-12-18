@@ -8,7 +8,7 @@ import BottomSheet from '@/components/BottomSheet';
 import { AnalyticsCards } from '@/components/giveaways/AnalyticsCards';
 import { AnalyticsChart } from '@/components/giveaways/AnalyticsChart';
 
-const API = 'https://api.randomway.pro/api/v1';
+import { API } from '@/lib/config';
 
 export default function CreatorGiveawayPage() {
   const params = useParams();
@@ -431,7 +431,7 @@ export default function CreatorGiveawayPage() {
                       className="w-12 h-12 rounded-full bg-[#0095FF] text-white text-2xl">+</button>
                   </div>
                   <p className="text-[11px] text-[#7D7D7D] text-center">
-                    Выберутся случайно из активных участников, которые ещё не победили (с учётом бустов и инвайтов). Новый пост уйдёт в каналы итогов.
+                    Выберутся случайно из активных участников, которые ещё не победили (с учётом приглашённых друзей). Новый пост уйдёт в каналы итогов.
                   </p>
                   <div className="flex gap-3">
                     <button onClick={() => setDrawOpen(false)}
