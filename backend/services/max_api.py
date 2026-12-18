@@ -138,10 +138,15 @@ class MaxBot:
             return await call(attachments)
         except MaxApiError as e:
             if e.status == 400 and self._has_app_button(attachments) and not MaxBot._open_app_broken:
+                me = await self.get_me()
+                try:
+                    result = await call(self._links_instead_of_app(attachments, me.get("username", "")))
+                except MaxApiError:
+                    raise e from None          # дело не в кнопке — отдаём исходную ошибку
+                # Со ссылками прошло — значит, MAX не принимает open_app; дальше сразу шлём ссылки
                 logging.warning(f"MAX отклонил кнопку open_app ({e}); дальше отправляем обычные ссылки")
                 MaxBot._open_app_broken = True
-                me = await self.get_me()
-                return await call(self._links_instead_of_app(attachments, me.get("username", "")))
+                return result
             raise
 
     async def send_message(self, *, chat_id: int | None = None, user_id: int | None = None,
