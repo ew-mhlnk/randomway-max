@@ -23,7 +23,6 @@ DNS: A-записи на IP сервера, в Cloudflare — серое обл�
 | `REDIS_URL` | внутренний адрес Redis из Coolify |
 | `WEBHOOK_URL` | `https://api-max.randomway.pro` |
 | `FRONTEND_ORIGINS` | `https://max.randomway.pro` |
-| `TURNSTILE_SECRET_KEY` | секрет капчи Cloudflare (в виджете добавить домен max.randomway.pro) |
 | `ADMIN_USERNAME`, `ADMIN_PASSWORD`, `ADMIN_SECRET_TOKEN` | вход в веб-админку |
 
 Необязательные: `DISPLAY_TZ` (по умолчанию `Europe/Moscow`), `DISPLAY_TZ_LABEL` (`МСК`),
@@ -35,7 +34,6 @@ DNS: A-записи на IP сервера, в Cloudflare — серое обл�
 |---|---|
 | `NEXT_PUBLIC_API_URL` | `https://api-max.randomway.pro/api/v1` |
 | `NEXT_PUBLIC_BOT_USERNAME` | имя бота в MAX (то, что после `max.ru/` в ссылке на бота) |
-| `NEXT_PUBLIC_TURNSTILE_SITE_KEY` | ключ сайта капчи |
 | `NEXT_PUBLIC_NEWS_URL` | необязательно: ссылка на канал новостей |
 
 ## Бот в «MAX для бизнеса»
@@ -46,7 +44,7 @@ DNS: A-записи на IP сервера, в Cloudflare — серое обл�
 ## Чем MAX-версия отличается от Telegram
 
 - Канал подключается добавлением бота в администраторы (или пересылкой поста из канала боту).
-- Бустов нет, цветных кнопок и анимированных эмодзи на кнопке нет.
+- Бустов и капчи нет, цветных кнопок и анимированных эмодзи на кнопке нет.
 - Пост с картинками/видео уходит одним сообщением, текст до 4000 символов.
 - Время в сообщениях бота — московское (в MAX нет показа времени в поясе читателя).
 - Пока розыгрыш идёт, его пост нельзя редактировать: счётчик на кнопке обновляется правкой всего поста.

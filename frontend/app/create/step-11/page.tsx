@@ -51,7 +51,7 @@ export default function Step11Page() {
         use_boosts:    false,
         use_invites:   store.useInvites,
         max_invites:   store.maxInvites,
-        use_captcha:   store.useCaptcha,
+        use_captcha:   false,             // в MAX-версии капчи нет
       };
 
       const res = await fetch(`${API}/giveaways/publish`, {
@@ -164,7 +164,6 @@ export default function Step11Page() {
     ['Бонусы',           [
         store.useInvites && `Инвайты (до ${store.maxInvites})`,
       ].filter(Boolean).join(', ') || 'Нет'],
-    ['Защита от ботов',  store.useCaptcha ? 'Включена' : 'Выключена'],
   ];
 
   return (
