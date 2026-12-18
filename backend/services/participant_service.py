@@ -4,7 +4,8 @@ import asyncio
 import aiohttp
 import logging
 from sqlalchemy.ext.asyncio import AsyncSession
-from aiogram import Bot
+from services.max_api import MaxBot
+from services.max_utils import check_member
 from fastapi import HTTPException
 
 from api.dependencies import get_redis
@@ -12,31 +13,16 @@ from repositories.giveaway_repo import giveaway_repo
 from repositories.participant_repo import participant_repo
 from repositories.channel_repo import channel_repo
 
-# Глобальный семафор — не более 15 одновременных запросов к TG
+# Глобальный семафор — не более 15 одновременных запросов к MAX
 _JOIN_TG_SEMAPHORE = asyncio.Semaphore(15)
 
 
 class ParticipantService:
     
-    async def _channel_link(self, db: AsyncSession, bot: Bot, channel) -> str:
-        """Ссылка на канал для участника.
-
-        Для закрытых каналов создаём ОТДЕЛЬНУЮ ссылку бота и запоминаем её.
-        (export_chat_invite_link сбрасывал основную пригласительную ссылку канала.)
-        """
-        if channel.username:
-            return f"https://t.me/{channel.username}"
-        if getattr(channel, "invite_link", None):
-            return channel.invite_link
-        try:
-            link = await bot.create_chat_invite_link(chat_id=channel.telegram_id, name="RandomWay")
-            channel.invite_link = link.invite_link
-            db.add(channel)
-            await db.commit()
-            return link.invite_link
-        except Exception as e:
-            logging.warning(f"Не удалось создать ссылку для канала {channel.id}: {e}")
-            return "#"
+    @staticmethod
+    def _channel_link(channel) -> str | None:
+        """Ссылка на канал для участника (публичная ссылка MAX, сохранённая при подключении)."""
+        return channel.invite_link or None
 
     async def _schedule_button_update(self, giveaway_id: int) -> None:
         """Счётчик на кнопке: обновляем сразу, но не чаще раза в ~5 секунд на розыгрыш.
@@ -59,7 +45,7 @@ class ParticipantService:
     async def join_giveaway(
         self,
         db: AsyncSession,
-        bot: Bot,
+        bot: MaxBot,
         giveaway_id: int,
         user_id: int,
         ref_code: str | None = None,
@@ -110,31 +96,19 @@ class ParticipantService:
             r = await get_redis()
 
             for ch in channels:
-                try:
-                    # Проверяем кэш в Redis
-                    cache_key = f"member:{ch.telegram_id}:{user_id}"
-                    cached_status = await r.get(cache_key)
-                    
-                    if cached_status is not None:
-                        is_member = (cached_status == "1")
-                    else:
-                        # Если в кэше нет — спрашиваем Telegram API в реальном времени
-                        member = await bot.get_chat_member(chat_id=ch.telegram_id, user_id=user_id)
-                        is_member = member.status not in ["left", "kicked", "banned"]
-                        
-                        # 🚀 ФИКС: Запоминаем только УСПЕШНУЮ подписку!
-                        # Если не подписан - не кэшируем, чтобы дать проверить снова мгновенно.
-                        if is_member:
-                            await r.set(cache_key, "1", ex=60)
-
-                    if not is_member:
-                        missing_channels.append({
-                            "id": ch.id, "title": ch.title,
-                            "url": await self._channel_link(db, bot, ch)})
-                except Exception as e:
-                    logging.warning(f"Проверка подписки {ch.id}: {e}")
-                    # В случае ошибки API (например бота удалили из админов) считаем, что не подписан
-                    missing_channels.append({"id": ch.id, "title": ch.title, "url": f"https://t.me/{ch.username}" if ch.username else "#"})
+                cache_key = f"member:{ch.telegram_id}:{user_id}"
+                if await r.get(cache_key) == "1":
+                    continue
+                # Спрашиваем MAX в реальном времени
+                async with _JOIN_TG_SEMAPHORE:
+                    is_member = await check_member(bot, ch.telegram_id, user_id)
+                if is_member:
+                    # Запоминаем только УСПЕШНУЮ подписку, чтобы повторная проверка после
+                    # подписки срабатывала сразу
+                    await r.set(cache_key, "1", ex=60)
+                    continue
+                # Не подписан или MAX не ответил (например, бота убрали из админов)
+                missing_channels.append({"id": ch.id, "title": ch.title, "url": self._channel_link(ch)})
 
         if missing_channels:
             return {"status": "missing_subscriptions", "channels": missing_channels}
@@ -195,67 +169,11 @@ class ParticipantService:
         }
 
     async def _get_boost_url(self, db, giveaway, user_id: int = 0) -> str | None:
-        """Ссылка на буст. Если каналов для буста несколько, участникам они предлагаются
-        по очереди (каждому участнику — свой канал из списка, равномерно)."""
-        if not giveaway.use_boosts:
-            return None
-        # Приоритет: boost_channel_ids → sponsor_channel_ids
-        ids = (giveaway.boost_channel_ids or []) or (giveaway.sponsor_channel_ids or [])
-        if not ids:
-            return None
-        from sqlalchemy.future import select
-        from models import Channel
-        
-        ch = await db.scalar(select(Channel).where(Channel.id == ids[user_id % len(ids)]))
-        if not ch:
-            return None
-        if ch.username:
-            return f"https://t.me/boost/{ch.username}"
-        cid = str(ch.telegram_id).replace("-100", "")
-        return f"https://t.me/boost?c={cid}"
+        """В MAX нет бустов каналов."""
+        return None
 
-    # ── Проверка бустов — учитываем boost_count ─────────────────────────
-    async def check_boost(self, db: AsyncSession, bot: Bot, giveaway_id: int, user_id: int) -> dict:
-        participant = await participant_repo.get_by_user_and_giveaway(db, user_id, giveaway_id)
-        if not participant:
-            raise HTTPException(status_code=404, detail="Участник не найден")
-
-        from sqlalchemy.future import select
-        from models import Giveaway, Channel
-        giveaway = await db.scalar(select(Giveaway).where(Giveaway.id == giveaway_id))
-        if not giveaway or not giveaway.use_boosts:
-            raise HTTPException(status_code=400, detail="Бусты не включены")
-        if giveaway.status != "active":
-            raise HTTPException(status_code=400, detail="Розыгрыш уже завершён — бусты больше не учитываются")
-
-        # Каналы для проверки буста
-        boost_ids = giveaway.boost_channel_ids or giveaway.sponsor_channel_ids or []
-        if not boost_ids:
-            raise HTTPException(status_code=400, detail="Нет каналов для буста")
-
-        channels = await channel_repo.get_by_ids(db, boost_ids)
-        total_boosts = 0
-
-        for ch in channels:
-            try:
-                boosts = await bot.get_user_chat_boosts(chat_id=ch.telegram_id, user_id=user_id)
-                if boosts and boosts.boosts:
-                    total_boosts += len(boosts.boosts)
-            except Exception as e:
-                logging.warning(f"Проверка бустов {ch.id}: {e}")
-
-        if total_boosts > 0:
-            # 🚀 ИСПРАВЛЕНО: Сохраняем реальное число бустов
-            participant.has_boosted = True
-            participant.boost_count = total_boosts
-            db.add(participant)
-            await db.commit()
-            return {"status": "success", "boost_count": total_boosts}
-
-        raise HTTPException(
-            status_code=400,
-            detail="Бустов не найдено. Нажмите «Забустить канал» и попробуйте снова через минуту."
-        )
+    async def check_boost(self, db: AsyncSession, bot: MaxBot, giveaway_id: int, user_id: int) -> dict:
+        raise HTTPException(status_code=400, detail="Бусты в MAX не поддерживаются")
 
 
 participant_service = ParticipantService()

@@ -45,18 +45,10 @@ def task_update_button_count(giveaway_id: int):
 
 
 async def _run_update_button(giveaway_id: int):
-    import os
-    from aiogram import Bot
-    from aiogram.client.default import DefaultBotProperties
-    from aiogram.enums import ParseMode
+    from services.max_api import MaxBot
     from services.giveaway_service import CelerySessionLocal
-    
     try:
-        async with Bot(
-            token=os.getenv("BOT_TOKEN"), 
-            default=DefaultBotProperties(parse_mode=ParseMode.HTML)
-        ) as bot:
-            async with CelerySessionLocal() as db:
-                await giveaway_service.update_giveaway_button_count(db, bot, giveaway_id)
+        async with CelerySessionLocal() as db:
+            await giveaway_service.update_giveaway_button_count(db, MaxBot(), giveaway_id)
     except Exception as e:
         logging.error(f"task_update_button_count error for {giveaway_id}: {e}", exc_info=True)

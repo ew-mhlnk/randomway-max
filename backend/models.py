@@ -40,7 +40,8 @@ class PostTemplate(Base):
     id:           Mapped[int]        = mapped_column(primary_key=True, autoincrement=True)
     owner_id:     Mapped[int]        = mapped_column(BigInteger, ForeignKey("users.telegram_id"))
     text:         Mapped[str]        = mapped_column(Text)
-    media_id:     Mapped[str | None] = mapped_column(String(255))
+    # JSON-список вложений MAX: [{"type": "image"|"video", "token": "..."}]
+    media_id:     Mapped[str | None] = mapped_column(Text)
     media_type:   Mapped[str | None] = mapped_column(String(50))
     # Публичная ссылка на картинку (R2). Нужна для длинных постов: текст до 4096 + картинка превью
     media_url:    Mapped[str | None] = mapped_column(String(500), nullable=True)
@@ -88,7 +89,7 @@ class Giveaway(Base):
     is_deleted: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
 
     # Для хранения информации о первом опубликованном посте (чтобы ответить на ним с результатами)
-    post_message_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    post_message_id: Mapped[str | None] = mapped_column(String(100), nullable=True)  # mid сообщения MAX
     post_channel_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
 
     # Когда началось подведение итогов — чтобы перезапустить зависшую финализацию
@@ -110,7 +111,7 @@ class GiveawayPost(Base):
     id:          Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
     giveaway_id: Mapped[int] = mapped_column(Integer, ForeignKey("giveaways.id"), index=True)
     chat_id:     Mapped[int] = mapped_column(BigInteger)
-    message_id:  Mapped[int] = mapped_column(Integer)
+    message_id:  Mapped[str] = mapped_column(String(100))   # mid сообщения MAX
 
 
 class Participant(Base):

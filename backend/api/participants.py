@@ -1,6 +1,6 @@
 from fastapi import APIRouter, Depends, Request, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
-from aiogram import Bot
+from services.max_api import MaxBot as Bot
 from api.dependencies import get_user_id, check_rate_limit
 from database import get_db
 from schemas import JoinGiveawayRequest

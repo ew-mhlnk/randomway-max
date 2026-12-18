@@ -8,7 +8,6 @@ from fastapi import APIRouter, Depends, Request, BackgroundTasks, HTTPException
 from sqlalchemy import func
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
-from aiogram.types import BufferedInputFile
 
 from api.dependencies import get_user_id
 from database import get_db
@@ -17,7 +16,7 @@ from services.giveaway_service import giveaway_service
 from repositories.giveaway_repo import giveaway_repo
 from repositories.participant_repo import participant_repo
 from models import User, ChannelEvent, Participant, Channel  # <-- ДОБАВЛЕН Channel
-from services.tg_utils import esc
+from services.max_utils import esc
 
 router = APIRouter(tags=["Giveaways"])
 
@@ -218,7 +217,7 @@ async def export_giveaway_csv(
 
     output = io.StringIO()
     writer = csv.writer(output, delimiter=';', quoting=csv.QUOTE_MINIMAL)
-    writer.writerow(["Telegram ID","Имя","Username","Дата","Друзья","Бусты","Отписался","Победитель"])
+    writer.writerow(["MAX ID","Имя","Ник","Дата","Друзья","Отписался","Победитель"])
 
     for participant, user in rows:
         writer.writerow([
@@ -226,7 +225,6 @@ async def export_giveaway_csv(
             f"@{user.username}" if user.username else "—",
             participant.joined_at.strftime("%Y-%m-%d %H:%M") if participant.joined_at else "—",
             participant.invite_count,
-            getattr(participant, 'boost_count', 0),
             "Да" if not participant.is_active else "Нет",
             "ДА 🏆" if participant.is_winner else "Нет",
         ])
@@ -234,15 +232,13 @@ async def export_giveaway_csv(
     csv_bytes = output.getvalue().encode('utf-8-sig')
     bot = request.app.state.bot
     try:
-        await bot.send_document(
-            chat_id=user_id,
-            document=BufferedInputFile(csv_bytes, filename=f"giveaway_{giveaway_id}.csv"),
-            caption=f"📊 Участники розыгрыша <b>{esc(g.title)}</b>",
-            parse_mode="HTML",
-        )
+        payload = await bot.upload(csv_bytes, f"giveaway_{giveaway_id}.csv", "file")
+        await bot.send_message(
+            user_id=user_id, text=f"📊 Участники розыгрыша <b>{esc(g.title)}</b>",
+            attachments=[{"type": "file", "payload": payload}])
     except Exception as e:
         logging.error(f"CSV send error: {e}")
-        raise HTTPException(status_code=400, detail="Бот не смог отправить файл. Напишите /start боту.")
+        raise HTTPException(status_code=400, detail="Бот не смог отправить файл. Откройте чат с ботом и нажмите «Начать».")
 
     return {"status": "sent_to_pm"}
 
