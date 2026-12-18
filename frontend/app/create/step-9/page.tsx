@@ -163,7 +163,7 @@ export default function Step9Page() {
         position: 'fixed', bottom: 0, left: 0, right: 0, padding: '12px 16px 28px',
         background: 'linear-gradient(to top, #0B0B0B 70%, transparent)',
       }}>
-        <GradientButton onClick={() => { haptic?.impactOccurred('medium'); router.push('/create/step-10'); }}>
+        <GradientButton onClick={() => { haptic?.impactOccurred('medium'); router.push('/create/step-11'); }}> {/* шаг 10 (капча) в MAX не нужен */}
           Далее →
         </GradientButton>
       </div>

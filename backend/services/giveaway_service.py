@@ -455,7 +455,7 @@ class GiveawayService:
             "use_boosts":          data["use_boosts"],
             "use_invites":         data["use_invites"],
             "max_invites":         data["max_invites"],
-            "use_captcha":         data["use_captcha"],
+            "use_captcha":         False,             # в MAX-версии капчи нет
             "status":              "pending_confirmation",
         })
         bg_tasks.add_task(self.send_confirmation_to_bot, bot, user_id, giveaway.id)
