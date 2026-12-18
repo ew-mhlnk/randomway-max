@@ -1,170 +1,256 @@
-"""backend/handlers/posts.py
-
-Создание шаблонов постов через бота (как /newpost в TG-версии):
-  • /newpost  — бот переходит в режим ожидания текста, следующий текст сохраняется
-  • /cancel   — выйти из режима
-  • /myposts  — список сохранённых шаблонов
-  • /testgiveaway — ВРЕМЕННАЯ команда для проверки среза №3:
-        создаёт черновик розыгрыша из последнего шаблона и первого канала.
-        Уберём, когда появится мини-аппа.
-
-FSM: maxapi MemoryContext (стейт в памяти процесса). Для одного uvicorn-процесса
-этого достаточно; при масштабировании перейдём на RedisContext.
-"""
+import os
+import re
+import html
+import uuid
 import logging
-from datetime import datetime, timedelta, timezone
+from aiogram import Router, Bot, F
+from aiogram.types import (
+    Message, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton,
+    WebAppInfo, ReplyKeyboardRemove
+)
+from aiogram.filters import Command
+from aiogram.fsm.context import FSMContext
+from aiogram.fsm.state import State, StatesGroup
 
-from maxapi import Router
-from maxapi.context import MemoryContext, State, StatesGroup
-from maxapi.types import MessageCreated, Command
-
-from services.template_service import create_template, list_templates
-from services.channel_service import list_channels
-from services.giveaway_service import create_giveaway, GiveawayError
-from schemas import GiveawayPublishSchema
+from database import AsyncSessionLocal
+from models import PostTemplate
+from sqlalchemy.future import select
+from services.s3_service import upload_post_photo_to_s3
+from services.post_sender import template_send_params
+from services.tg_utils import tg_call
 
 router = Router()
+MINI_APP_URL = os.getenv("MINI_APP_URL", "https://randomway.pro/")
+
+MAX_TEXT  = 4096
+MAX_MEDIA = 1024
 
 
 class PostStates(StatesGroup):
     waiting_for_post = State()
+    waiting_for_edit = State()      # Состояние редактирования
+    waiting_for_picture = State()   # Ждём картинку для уже сохранённого текстового поста
 
 
-@router.message_created(Command("newpost"))
-async def cmd_newpost(event: MessageCreated, context: MemoryContext):
-    await context.set_state(PostStates.waiting_for_post)
-    await event.message.answer(
-        "💬 Отправьте текст вашего поста для розыгрыша.\n"
-        "Для отмены — /cancel"
-    )
+# Куда вернуть человека в приложении после работы с постом.
+# Ключ приходит из мини-аппа, путь берём только из этого списка (никаких произвольных ссылок).
+RETURN_PATHS = {
+    "templates": ("templates", "🎲 Вернуться к постам"),
+    "create1":   ("create/step-1", "🎲 Продолжить создание розыгрыша"),
+}
+
+NEW_POST_PROMPT = (
+    "💬 Отправьте текст вашего поста.\n"
+    "✨ Можно с картинкой, видео или GIF (подпись до 1024 символов).\n\n"
+    "📜 Нужен длинный текст с картинкой (до 4096 символов)? "
+    "Пришлите сначала текст, а потом нажмите «Добавить картинку».\n\n"
+    "Для отмены — /cancel"
+)
 
 
-@router.message_created(Command("cancel"))
-async def cmd_cancel(event: MessageCreated, context: MemoryContext):
-    await context.clear()
-    await event.message.answer("Действие отменено.")
+def strip_tags(text: str) -> str:
+    return html.unescape(re.sub(r"<[^>]+>", "", text or ""))
 
 
-@router.message_created(Command("myposts"))
-async def cmd_myposts(event: MessageCreated):
-    user = await event.fetch_from_user()
-    uid = getattr(user, "user_id", None)
-    if not uid:
-        await event.message.answer("Не удалось определить ваш профиль. Попробуйте /start.")
+def _tg_len(text: str) -> int:
+    """Длина так, как её считает Telegram (в UTF-16: эмодзи обычно = 2)."""
+    return len((text or "").encode("utf-16-le")) // 2
+
+
+def _back_button(return_to: str | None = None, template_id: int | None = None) -> InlineKeyboardButton:
+    path, label = RETURN_PATHS.get(return_to or "", ("", "🎲 Вернуться в приложение"))
+    url = MINI_APP_URL.rstrip("/") + "/" + path
+    if path and template_id:
+        url += f"?tpl={template_id}"
+    return InlineKeyboardButton(text=label, web_app=WebAppInfo(url=url))
+
+
+def _back_kb(return_to: str | None = None, template_id: int | None = None) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[[_back_button(return_to, template_id)]])
+
+
+def _saved_kb(template_id: int, return_to: str | None, offer_picture: bool) -> InlineKeyboardMarkup:
+    rows = []
+    if offer_picture:
+        rows.append([InlineKeyboardButton(
+            text="🖼 Добавить картинку", callback_data=f"postpic_{template_id}_{return_to or 'app'}")])
+    rows.append([_back_button(return_to, template_id)])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def _extract(message: Message) -> tuple[str, str, str | None, str | None]:
+    """(html-текст, обычный текст, media_id, media_type)"""
+    html_text = message.html_text or ""
+    plain = message.text or message.caption or ""
+    if message.photo:
+        return html_text, plain, message.photo[-1].file_id, "photo"
+    if message.video:
+        return html_text, plain, message.video.file_id, "video"
+    if message.animation:
+        return html_text, plain, message.animation.file_id, "animation"
+    return html_text, plain, None, None
+
+
+async def _prepare_media(message: Message, plain: str, media_id: str | None,
+                         media_type: str | None) -> tuple[bool, str | None]:
+    """Проверяет лимиты. Возвращает (можно сохранять, media_url для длинного поста с картинкой)."""
+    n = _tg_len(plain)
+    if not plain and not media_id:
+        await message.answer("❌ Пришлите текст, фото, видео или GIF.")
+        return False, None
+    if n > MAX_TEXT:
+        await message.answer(f"❌ Текст слишком длинный: <b>{n}</b> симв. (лимит: {MAX_TEXT}).\nСократите.")
+        return False, None
+    if media_type in ("video", "animation") and n > MAX_MEDIA:
+        await message.answer(
+            f"❌ Для видео и GIF подпись не длиннее {MAX_MEDIA} символов (у вас <b>{n}</b>).\n"
+            f"Длинный текст (до {MAX_TEXT}) можно сделать только с картинкой.")
+        return False, None
+    if media_type == "photo" and n > MAX_MEDIA:
+        # Длинный текст + картинка: картинка уходит в хранилище и показывается большим превью над текстом
+        url = await upload_post_photo_to_s3(media_id, f"{message.from_user.id}_{uuid.uuid4().hex[:12]}")
+        if not url:
+            await message.answer(
+                f"❌ Не получилось сохранить картинку для длинного поста. "
+                f"Попробуйте ещё раз чуть позже или сократите текст до {MAX_MEDIA} символов.")
+            return False, None
+        return True, url
+    return True, None
+
+
+async def _send_preview(bot: Bot, chat_id: int, template: PostTemplate) -> None:
+    method, params = template_send_params(template, chat_id)
+    data = await tg_call(bot, method, params)
+    if not data.get("ok"):
+        logging.error(f"Template preview failed: {data}")
+
+
+# /cancel должен стоять ПЕРЕД обработчиками состояний, иначе текст "/cancel" сохранится как пост
+@router.message(Command("cancel"))
+async def cancel_action(message: Message, state: FSMContext):
+    data = await state.get_data()
+    await state.clear()
+    await message.answer("❌ Действие отменено.", reply_markup=_back_kb(data.get("return_to")))
+
+
+@router.message(Command("newpost"))
+async def cmd_new_post(message: Message, state: FSMContext):
+    await state.set_state(PostStates.waiting_for_post)
+    await message.answer(NEW_POST_PROMPT, reply_markup=ReplyKeyboardRemove())
+
+
+# --- Приём НОВОГО поста ---
+@router.message(PostStates.waiting_for_post)
+async def receive_post_content(message: Message, state: FSMContext, bot: Bot):
+    html_text, plain, media_id, media_type = _extract(message)
+    ok, media_url = await _prepare_media(message, plain, media_id, media_type)
+    if not ok:
         return
-    templates = await list_templates(uid)
-    if not templates:
-        await event.message.answer("У вас пока нет шаблонов постов.\nСоздайте через /newpost.")
-        return
-    lines = []
-    for t in templates[:10]:
-        preview = t["text"][:60] + ("…" if len(t["text"]) > 60 else "")
-        lines.append(f"#{t['id']}: {preview}")
-    await event.message.answer("Ваши шаблоны постов:\n\n" + "\n".join(lines))
+
+    return_to = (await state.get_data()).get("return_to")
+    async with AsyncSessionLocal() as db:
+        tpl = PostTemplate(owner_id=message.from_user.id, text=html_text,
+                           media_id=media_id, media_type=media_type, media_url=media_url)
+        db.add(tpl)
+        await db.commit()
+        await db.refresh(tpl)
+
+    await state.clear()
+    if media_url:
+        await message.answer("👇 Так длинный пост с картинкой будет выглядеть в канале:")
+        await _send_preview(bot, message.chat.id, tpl)
+    await message.answer(
+        "✅ Пост сохранён!\nВернитесь в приложение 👇",
+        reply_markup=_saved_kb(tpl.id, return_to, offer_picture=media_id is None))
 
 
-@router.message_created(Command("testgiveaway"))
-async def cmd_testgiveaway(event: MessageCreated):
-    """ВРЕМЕННО: создать черновик розыгрыша из последнего поста и первого канала."""
-    user = await event.fetch_from_user()
-    uid = getattr(user, "user_id", None)
-    if not uid:
-        await event.message.answer("Не удалось определить ваш профиль. Попробуйте /start.")
-        return
-
-    templates = await list_templates(uid)
-    if not templates:
-        await event.message.answer("Сначала создайте пост через /newpost.")
-        return
-    channels = await list_channels(uid)
-    if not channels:
-        await event.message.answer("Сначала подключите канал через /newchannel.")
-        return
-
-    # Аргументы: /testgiveaway [минут_до_конца] [sponsor]
-    #   /testgiveaway            → 24 часа, без спонсора
-    #   /testgiveaway 5          → завершение через 5 минут (тест авто-финализации)
-    #   /testgiveaway 5 sponsor  → + второй канал как спонсорский (тест подписки)
-    minutes = 24 * 60
-    with_sponsor = False
+# --- Добавление картинки к сохранённому текстовому посту ---
+@router.callback_query(F.data.startswith("postpic_"))
+async def on_add_picture(call: CallbackQuery, state: FSMContext):
+    parts = (call.data or "").split("_", 2)
     try:
-        parts = (event.message.body.text or "").lower().split()
-        for p in parts[1:]:
-            if p.isdigit():
-                minutes = max(1, int(p))
-            elif p == "sponsor":
-                with_sponsor = True
-    except AttributeError:
-        pass
+        template_id = int(parts[1])
+    except (IndexError, ValueError):
+        await call.answer()
+        return
+    return_to = parts[2] if len(parts) > 2 and parts[2] in RETURN_PATHS else None
 
-    sponsor_channels = []
-    sponsor_title = None
-    if with_sponsor:
-        if len(channels) < 2:
-            await event.message.answer(
-                "Для теста спонсора нужно минимум 2 канала. Подключите второй через /newchannel."
-            )
+    async with AsyncSessionLocal() as db:
+        tpl = await db.scalar(select(PostTemplate).where(
+            PostTemplate.id == template_id, PostTemplate.owner_id == call.from_user.id))
+    if not tpl:
+        await call.answer("Пост не найден", show_alert=True)
+        return
+
+    await state.set_state(PostStates.waiting_for_picture)
+    await state.update_data(picture_template_id=template_id, return_to=return_to)
+    await call.message.answer("🖼 Пришлите одну картинку для этого поста.\nДля отмены — /cancel")
+    await call.answer()
+
+
+@router.message(PostStates.waiting_for_picture)
+async def receive_post_picture(message: Message, state: FSMContext, bot: Bot):
+    if not message.photo:
+        await message.answer("❌ Нужна именно картинка (фото). Пришлите её или нажмите /cancel.")
+        return
+    data = await state.get_data()
+    template_id, return_to = data.get("picture_template_id"), data.get("return_to")
+    file_id = message.photo[-1].file_id
+
+    async with AsyncSessionLocal() as db:
+        tpl = await db.scalar(select(PostTemplate).where(
+            PostTemplate.id == template_id, PostTemplate.owner_id == message.from_user.id))
+        if not tpl:
+            await state.clear()
+            await message.answer("❌ Пост не найден.", reply_markup=_back_kb(return_to))
             return
-        sponsor_channels = [channels[1]["chat_id"]]
-        sponsor_title = channels[1]["title"]
 
-    data = GiveawayPublishSchema(
-        title=f"Тестовый розыгрыш {datetime.now(timezone.utc):%d.%m %H:%M}",
-        template_id=templates[0]["id"],
-        publish_channels=[channels[0]["chat_id"]],
-        sponsor_channels=sponsor_channels,
-        end_date=datetime.now(timezone.utc) + timedelta(minutes=minutes),
-        winners_count=1,
-    )
-    try:
-        gw = await create_giveaway(creator_id=uid, data=data)
-    except GiveawayError as e:
-        await event.message.answer(f"❌ {e}")
+        media_url = None
+        if _tg_len(strip_tags(tpl.text)) > MAX_MEDIA:
+            media_url = await upload_post_photo_to_s3(file_id, f"{message.from_user.id}_{uuid.uuid4().hex[:12]}")
+            if not media_url:
+                await message.answer("❌ Не получилось сохранить картинку. Попробуйте ещё раз чуть позже.")
+                return
+        tpl.media_id, tpl.media_type, tpl.media_url = file_id, "photo", media_url
+        await db.commit()
+        await db.refresh(tpl)
+
+    await state.clear()
+    await message.answer("👇 Так пост будет выглядеть в канале:")
+    await _send_preview(bot, message.chat.id, tpl)
+    await message.answer("✅ Картинка добавлена!\nВернитесь в приложение 👇",
+                         reply_markup=_back_kb(return_to, tpl.id))
+
+
+# --- Приём ОБНОВЛЕНИЯ существующего поста ---
+@router.message(PostStates.waiting_for_edit)
+async def edit_post_content(message: Message, state: FSMContext, bot: Bot):
+    data = await state.get_data()
+    template_id, return_to = data.get("edit_template_id"), data.get("return_to")
+
+    html_text, plain, media_id, media_type = _extract(message)
+    ok, media_url = await _prepare_media(message, plain, media_id, media_type)
+    if not ok:
         return
 
-    end_h = f"через {minutes} мин" if minutes < 60 else f"через {minutes // 60} ч"
-    text = (
-        f"✅ Черновик розыгрыша создан!\n\n"
-        f"ID: {gw['id']}\n"
-        f"Название: {gw['title']}\n"
-        f"Статус: {gw['status']}\n"
-        f"Пост: #{templates[0]['id']}\n"
-        f"Канал: {channels[0]['title']}\n"
-        f"Завершение: {end_h}"
-    )
-    if sponsor_title:
-        text += f"\nСпонсор: {sponsor_title} (участие только с подпиской)"
-    await event.message.answer(text)
+    async with AsyncSessionLocal() as db:
+        existing = await db.scalar(select(PostTemplate).where(
+            PostTemplate.id == template_id, PostTemplate.owner_id == message.from_user.id))
+        if not existing:
+            await state.clear()
+            await message.answer("❌ Пост не найден.", reply_markup=_back_kb(return_to))
+            return
+        existing.text = html_text
+        existing.media_id = media_id
+        existing.media_type = media_type
+        existing.media_url = media_url
+        await db.commit()
+        await db.refresh(existing)
 
-
-@router.message_created()
-async def catch_post_text(event: MessageCreated, context: MemoryContext):
-    """Ловит текст, когда пользователь в режиме создания поста.
-    ВАЖНО: этот хендлер без фильтров — он должен быть зарегистрирован ПОСЛЕДНИМ,
-    чтобы не перехватывать команды."""
-    state = await context.get_state()
-    if state != PostStates.waiting_for_post:
-        return  # не наш случай — пусть событие уйдёт дальше/проигнорируется
-
-    text = None
-    try:
-        text = event.message.body.text
-    except AttributeError:
-        pass
-    if not text or not text.strip():
-        await event.message.answer("Пришлите, пожалуйста, текст поста (или /cancel).")
-        return
-
-    user = await event.fetch_from_user()
-    uid = getattr(user, "user_id", None)
-    if not uid:
-        await event.message.answer("Не удалось определить ваш профиль. Попробуйте /start.")
-        return
-
-    tpl = await create_template(owner_id=uid, text=text.strip())
-    await context.clear()
-    await event.message.answer(
-        f"✅ Пост #{tpl['id']} сохранён!\n\n"
-        f"Посмотреть все посты — /myposts\n"
-        f"Создать тестовый розыгрыш — /testgiveaway"
-    )
+    await state.clear()
+    if media_url:
+        await message.answer("👇 Так длинный пост с картинкой будет выглядеть в канале:")
+        await _send_preview(bot, message.chat.id, existing)
+    await message.answer(
+        f"✅ Шаблон #{template_id} успешно обновлён!\nВернитесь в приложение 👇",
+        reply_markup=_saved_kb(template_id, return_to, offer_picture=media_id is None))

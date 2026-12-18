@@ -1,56 +1,70 @@
-"""backend/migrations/env.py
-
-Async-окружение Alembic. URL и metadata берём из приложения:
-  • DATABASE_URL и Base — из database.py (уже приведён к postgresql+asyncpg)
-  • import models — чтобы все таблицы зарегистрировались в Base.metadata
-"""
 import asyncio
 from logging.config import fileConfig
+import os
+import sys
+from dotenv import load_dotenv
 
 from sqlalchemy import pool
-from sqlalchemy.ext.asyncio import create_async_engine
+from sqlalchemy.engine import Connection
+from sqlalchemy.ext.asyncio import async_engine_from_config
+
 from alembic import context
 
-from database import DATABASE_URL, Base
-import models  # noqa: F401  — регистрирует таблицы в Base.metadata
+# Добавляем папку bot в пути Python, чтобы Alembic увидел файлы database.py и models.py
+sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+load_dotenv()
 
+from database import Base
+import models  # Обязательный импорт, чтобы Alembic "увидел" классы таблиц
+
+# Конфигурация Alembic
 config = context.config
+
+# Динамически подставляем URL из .env файла и исправляем префиксы
+db_url = os.getenv("DATABASE_URL", "")
+db_url = db_url.replace("postgres://", "postgresql://")
+db_url = db_url.replace("postgresql://", "postgresql+asyncpg://")
+config.set_main_option("sqlalchemy.url", db_url)
+
 if config.config_file_name is not None:
     fileConfig(config.config_file_name)
 
+# Указываем Alembic, откуда брать структуру таблиц
 target_metadata = Base.metadata
 
-
 def run_migrations_offline() -> None:
+    """Run migrations in 'offline' mode."""
+    url = config.get_main_option("sqlalchemy.url")
     context.configure(
-        url=DATABASE_URL,
+        url=url,
         target_metadata=target_metadata,
         literal_binds=True,
         dialect_opts={"paramstyle": "named"},
-        compare_type=True,
     )
     with context.begin_transaction():
         context.run_migrations()
 
-
-def do_run_migrations(connection) -> None:
-    context.configure(
-        connection=connection,
-        target_metadata=target_metadata,
-        compare_type=True,
-    )
+def do_run_migrations(connection: Connection) -> None:
+    context.configure(connection=connection, target_metadata=target_metadata)
     with context.begin_transaction():
         context.run_migrations()
 
-
-async def run_migrations_online() -> None:
-    connectable = create_async_engine(DATABASE_URL, poolclass=pool.NullPool)
+async def run_async_migrations() -> None:
+    """Run migrations in 'online' mode asynchronously."""
+    connectable = async_engine_from_config(
+        config.get_section(config.config_ini_section, {}),
+        prefix="sqlalchemy.",
+        poolclass=pool.NullPool,
+    )
     async with connectable.connect() as connection:
         await connection.run_sync(do_run_migrations)
     await connectable.dispose()
 
+def run_migrations_online() -> None:
+    """Run migrations in 'online' mode."""
+    asyncio.run(run_async_migrations())
 
 if context.is_offline_mode():
     run_migrations_offline()
 else:
-    asyncio.run(run_migrations_online())
+    run_migrations_online()
